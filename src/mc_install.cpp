@@ -1,11 +1,20 @@
 #include "mc_install.h"
 #include "core.h"
+#include "pal.h"
 
-#include <wincrypt.h>
-#include <shellapi.h>
 #include <cstdio>
+#include <atomic>
+#include <thread>
+#include <chrono>
+#include <filesystem>
 
 namespace rb {
+namespace fs = std::filesystem;
+
+#ifdef _WIN32
+#include <wincrypt.h>
+#include <shellapi.h>
+#endif
 
 // ============================================================
 // 路径
@@ -51,6 +60,7 @@ std::wstring MirrorUrl(const std::wstring& url) {
 // ============================================================
 // SHA1
 // ============================================================
+#ifdef _WIN32
 bool Sha1FileHex(const std::wstring& path, std::string& hex) {
     hex.clear();
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -89,6 +99,11 @@ bool Sha1FileHex(const std::wstring& path, std::string& hex) {
     CloseHandle(f);
     return ok;
 }
+#else
+bool Sha1FileHex(const std::wstring& path, std::string& hex) {
+    return pal::Sha1FileHex(path, hex);
+}
+#endif
 
 static bool IEqualsAscii(const std::string& a, const std::string& b) {
     if (a.size() != b.size()) return false;
@@ -103,6 +118,7 @@ static bool IEqualsAscii(const std::string& a, const std::string& b) {
 
 // 把解压出来的文件全部摊平到根目录：jar 里的 dll 通常在 windows/x64/ 这类子目录下，
 // 而 JVM 的 java.library.path 只会扫一层，埋在子目录里就加载不到
+#ifdef _WIN32
 static void FlattenDir(const std::wstring& root, const std::wstring& dir) {
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
@@ -129,6 +145,28 @@ static void FlattenDir(const std::wstring& root, const std::wstring& dir) {
         RemoveDirectoryW(d.c_str());
     }
 }
+#else
+static void FlattenDir(const std::wstring& root, const std::wstring& dir) {
+    std::error_code ec;
+    fs::directory_iterator it(fs::path(WideToUtf8(dir)), ec), end;
+    if (ec) return;
+    std::vector<fs::path> files, dirs;
+    for (; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (fs::is_directory(it->path(), ec)) dirs.push_back(it->path());
+        else files.push_back(it->path());
+    }
+    for (const auto& f : files) {
+        fs::path dst = fs::path(WideToUtf8(root)) / f.filename();
+        std::error_code e2;
+        fs::rename(f, dst, e2);
+    }
+    for (const auto& d : dirs) {
+        FlattenDir(root, Utf8ToWide(d.string()));
+        fs::remove(d, ec);
+    }
+}
+#endif
 
 // ============================================================
 // 资源对象并发下载（4039 个对象串行要半小时，开 8 条线程压到几分钟）
@@ -142,27 +180,25 @@ struct AssetJob {
 struct AssetPool {
     const std::vector<AssetJob>* jobs;
     bool useMirror;
-    LONG next;
-    LONG okCount;
-    LONG badCount;
+    std::atomic<long> next;
+    std::atomic<long> okCount;
+    std::atomic<long> badCount;
     AssetPool() : jobs(nullptr), useMirror(false), next(-1), okCount(0), badCount(0) {}
 };
 
-static DWORD WINAPI AssetWorkerProc(LPVOID param) {
-    AssetPool* p = (AssetPool*)param;
-    const LONG n = (LONG)p->jobs->size();
+static void AssetWorkerProc(AssetPool* p) {
+    const long n = (long)p->jobs->size();
     while (true) {
-        LONG i = InterlockedIncrement(&p->next);
+        long i = p->next.fetch_add(1);
         if (i >= n) break;
         const AssetJob& job = (*p->jobs)[(size_t)i];
         std::wstring url = L"https://resources.download.minecraft.net/" + job.prefix +
                            L"/" + job.hash;
         if (p->useMirror) url = MirrorUrl(url);
         std::wstring e;
-        if (HttpDownload(url, job.dest, nullptr, e)) InterlockedIncrement(&p->okCount);
-        else InterlockedIncrement(&p->badCount);
+        if (HttpDownload(url, job.dest, nullptr, e)) p->okCount.fetch_add(1);
+        else p->badCount.fetch_add(1);
     }
-    return 0;
 }
 
 // ============================================================
@@ -173,6 +209,7 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
     err.clear();
     if (!EnsureDir(destDir)) { err = L"无法创建解压目录：" + destDir; return false; }
 
+#ifdef _WIN32
     // 优先用 Win10+ 自带的 tar.exe（bsdtar 直接吃 zip）
     std::wstring cmd;
     wchar_t toolPath[MAX_PATH] = {0};
@@ -180,7 +217,6 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
         cmd = L"\"" + std::wstring(toolPath) + L"\" -xf \"" + zip + L"\" -C \"" +
               destDir + L"\"";
     } else if (SearchPathW(nullptr, L"powershell.exe", nullptr, MAX_PATH, toolPath, nullptr)) {
-        // 老系统（Win7/8）退到 PowerShell，Win7 需要 .NET 4.5+ 才有 Expand-Archive
         cmd = L"\"" + std::wstring(toolPath) + L"\" -NoProfile -NonInteractive -Command "
               L"\"Expand-Archive -LiteralPath '" + zip + L"' -DestinationPath '" + destDir +
               L"' -Force\"";
@@ -195,7 +231,7 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
     buf.push_back(L'\0');
     if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                         nullptr, nullptr, &si, &pi)) {
-        err = L"调用 tar 解压失败（错误码 " + std::to_wstring(GetLastError()) + L"）";
+        err = L"调用解压失败（错误码 " + std::to_wstring(GetLastError()) + L"）";
         return false;
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
@@ -205,10 +241,22 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
     CloseHandle(pi.hProcess);
     if (code != 0) {
         wchar_t b[128];
-        swprintf_s(b, L"解压失败（tar 退出码 %lu）", code);
+        swprintf(b, 128, L"解压失败（退出码 %lu）", code);
         err = b;
         return false;
     }
+#else
+    pal::ProcResult res;
+    std::vector<std::wstring> argv = {L"unzip", L"-o", L"-q", zip, L"-d", destDir};
+    if (!pal::RunProcess(argv, L"", res, err) || res.exitCode != 0) {
+        std::vector<std::wstring> argv2 = {L"tar", L"-xf", zip, L"-C", destDir};
+        if (!pal::RunProcess(argv2, L"", res, err) || res.exitCode != 0) {
+            err = L"解压失败（unzip / tar 退出码 " +
+                  std::to_wstring((unsigned long long)res.exitCode) + L"）";
+            return false;
+        }
+    }
+#endif
 
     // 按排除前缀删掉不需要的东西（比如 META-INF）
     for (const std::wstring& ex : excludes) {
@@ -216,15 +264,7 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
         if (!prefix.empty() && (prefix.back() == L'/' || prefix.back() == L'\\'))
             prefix.pop_back();
         std::wstring target = Join(destDir, prefix);
-        if (DirExists(target)) {
-            std::wstring d = L"\"" + target + L"\"";
-            // 交给系统删目录
-            SHFILEOPSTRUCTW op{};
-            op.wFunc = FO_DELETE;
-            op.pFrom = d.c_str();
-            op.fFlags = FOF_NO_UI | FOF_NOCONFIRMATION | FOF_SILENT;
-            SHFileOperationW(&op);
-        }
+        if (DirExists(target)) pal::RemoveTree(target);
     }
     return true;
 }
@@ -279,22 +319,24 @@ std::wstring MavenPath(const std::wstring& name) {
     std::wstring version = parts[2];
     std::wstring classifier = parts.size() >= 4 ? parts[3] : L"";
 
-    for (wchar_t& c : group) if (c == L'.') c = L'\\';
+#ifdef _WIN32
+    const wchar_t sep = L'\\';
+#else
+    const wchar_t sep = L'/';
+#endif
+    for (wchar_t& c : group) if (c == L'.') c = sep;
 
     std::wstring file = artifact + L"-" + version;
     if (!classifier.empty()) file += L"-" + classifier;
     file += L".jar";
 
-    return group + L"\\" + artifact + L"\\" + version + L"\\" + file;
+    return group + sep + artifact + sep + version + sep + file;
 }
 
 static unsigned long long GetFileSize(const std::wstring& path) {
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
-    LARGE_INTEGER li{};
-    li.LowPart = fad.nFileSizeLow;
-    li.HighPart = (LONG)fad.nFileSizeHigh;
-    return (unsigned long long)li.QuadPart;
+    std::error_code ec;
+    auto sz = fs::file_size(fs::path(WideToUtf8(path)), ec);
+    return ec ? 0 : (unsigned long long)sz;
 }
 
 static bool ParseOneLibrary(const json::Value& v, std::vector<LibraryFile>& out) {
@@ -540,7 +582,7 @@ static bool FetchFile(const std::wstring& url, const std::wstring& dest,
             return true;
         }
         // 校验不过就删掉重下
-        DeleteFileW(dest.c_str());
+        pal::RemoveFile(dest);
     }
 
     std::vector<std::wstring> candidates;
@@ -557,7 +599,7 @@ static bool FetchFile(const std::wstring& url, const std::wstring& dest,
         if (verify && !sha1.empty()) {
             std::string actual;
             if (!Sha1FileHex(dest, actual) || !IEqualsAscii(actual, WideToUtf8(sha1))) {
-                DeleteFileW(dest.c_str());
+                pal::RemoveFile(dest);
                 lastErr = L"sha1 校验失败：" + FileNameOf(dest);
                 continue;
             }
@@ -702,32 +744,23 @@ bool InstallVersion(const std::wstring& versionId, const InstallOptions& opt,
                 pool.jobs = &jobs;
                 pool.useMirror = opt.useMirror;
 
-                std::vector<HANDLE> workers;
+                std::vector<std::thread> workers;
                 const int wantWorkers = 8;
-                for (int i = 0; i < wantWorkers && (size_t)i < jobs.size(); ++i) {
-                    HANDLE h = CreateThread(nullptr, 0, AssetWorkerProc, &pool, 0, nullptr);
-                    if (h) workers.push_back(h);
-                }
+                for (int i = 0; i < wantWorkers && (size_t)i < jobs.size(); ++i)
+                    workers.emplace_back(AssetWorkerProc, &pool);
                 if (workers.empty() && !jobs.empty()) {   // 开不出线程就退回串行
                     AssetWorkerProc(&pool);
                 }
 
-                while (true) {
-                    bool alive = false;
-                    for (HANDLE h : workers)
-                        if (WaitForSingleObject(h, 0) == WAIT_TIMEOUT) { alive = true; break; }
-                    done = skipped + (size_t)pool.okCount + (size_t)pool.badCount;
+                while (pool.okCount.load() + pool.badCount.load() < (long)jobs.size()) {
+                    done = skipped + (size_t)pool.okCount.load() + (size_t)pool.badCount.load();
                     int pct = 40 + (int)(done * 58 / (total ? total : 1));
                     wchar_t note[160];
-                    swprintf_s(note, L"资源文件 %zu / %zu", done, total);
+                    swprintf(note, 160, L"资源文件 %zu / %zu", done, total);
                     tick(pct, note);
-                    if (!alive) break;
-                    Sleep(300);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 }
-                for (HANDLE h : workers) {
-                    WaitForSingleObject(h, 5000);
-                    CloseHandle(h);
-                }
+                for (auto& t : workers) if (t.joinable()) t.join();
 
                 report.downloaded += (int)pool.okCount;
                 report.bytes += 0;   // 体积另行统计，避免锁竞争
@@ -740,8 +773,10 @@ bool InstallVersion(const std::wstring& versionId, const InstallOptions& opt,
     }
 
     // ---------- 6. 安装标记 ----------
+    unsigned long long nowMs = (unsigned long long)
+        std::chrono::steady_clock::now().time_since_epoch().count();
     std::wstring marker = L"version=" + versionId + L"\r\n" +
-                          L"time=" + std::to_wstring((unsigned long long)GetTickCount()) + L"\r\n";
+                          L"time=" + std::to_wstring(nowMs) + L"\r\n";
     WriteFileUtf8(Join(VersionDirPath(versionId), L".installed"), WideToUtf8(marker));
 
     tick(100, L"安装完成");

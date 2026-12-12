@@ -62,7 +62,7 @@ struct Parser {
 
     bool Fail(const wchar_t* what) {
         wchar_t b[160];
-        swprintf_s(b, L"%s（位置 %zu）", what, i);
+        swprintf(b, 160, L"%s（位置 %zu）", what, i);
         err = b;
         return false;
     }

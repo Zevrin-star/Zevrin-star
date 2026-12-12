@@ -10,10 +10,12 @@
 #include "mc_launch.h"
 #include "mod_loader.h"
 #include "jsonmini.h"
+#include "pal.h"
 
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <filesystem>
 
 static int g_pass = 0, g_fail = 0;
 static std::string g_log;
@@ -103,9 +105,15 @@ static void TestVersionMeta(const std::string& real) {
             Check(l.path.find(L"natives-windows") != std::wstring::npos ||
                   l.path.find(L"natives") != std::wstring::npos,
                   "native path looks right", U8(l.path));
-    Check(rb::MavenPath(L"org.lwjgl:lwjgl:3.3.3:natives-windows") ==
-          L"org\\lwjgl\\lwjgl\\3.3.3\\lwjgl-3.3.3-natives-windows.jar",
-          "maven path with classifier", U8(rb::MavenPath(L"org.lwjgl:lwjgl:3.3.3:natives-windows")));
+    {
+#ifdef _WIN32
+        std::wstring expected = L"org\\lwjgl\\lwjgl\\3.3.3\\lwjgl-3.3.3-natives-windows.jar";
+#else
+        std::wstring expected = L"org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar";
+#endif
+        Check(rb::MavenPath(L"org.lwjgl:lwjgl:3.3.3:natives-windows") == expected,
+              "maven path with classifier", U8(rb::MavenPath(L"org.lwjgl:lwjgl:3.3.3:natives-windows")));
+    }
     Check(withUrl + 5 >= meta.libs.size(), "most libs have download url",
           std::to_string(withUrl) + "/" + std::to_string(meta.libs.size()));
 
@@ -226,12 +234,10 @@ static void TestLaunchPlan(const std::string& real, const std::wstring& fixtureD
 }
 
 static unsigned long long SizeOf(const std::wstring& path) {
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
-    LARGE_INTEGER li{};
-    li.LowPart = fad.nFileSizeLow;
-    li.HighPart = (LONG)fad.nFileSizeHigh;
-    return (unsigned long long)li.QuadPart;
+    std::error_code ec;
+    std::uintmax_t sz = std::filesystem::file_size(
+        std::filesystem::path(rb::WideToUtf8(path)), ec);
+    return ec ? 0 : (unsigned long long)sz;
 }
 
 // ---------------- 4. 真实下载（需要 --net，走镜像 + SHA1）----------------
@@ -258,16 +264,7 @@ static void TestNetworkInstall() {
 
     // 库目录里应该有真实 jar
     size_t libs = 0;
-    std::wstring pat = rb::Join(rb::LibrariesDir(), L"*");
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do { if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                if (std::wstring(fd.cFileName) != L"." && std::wstring(fd.cFileName) != L"..")
-                    ++libs;
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
+    for (const std::wstring& e : rb::pal::ListEntries(rb::LibrariesDir(), true)) ++libs;
     Check(libs >= 3, "libraries extracted to groups", std::to_string(libs));
 
     // Wine 里没有 tar.exe，natives 解压会失败；真机上 Win10+ 自带 tar

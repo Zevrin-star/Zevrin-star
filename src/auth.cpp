@@ -4,13 +4,18 @@
 #include "net.h"
 #include "jsonmini.h"
 
+#include "pal.h"
+#ifdef _WIN32
 #include <wincrypt.h>
+#endif
 #include <map>
 #include <set>
 #include <algorithm>
 #include <cwctype>
 #include <cstdio>
 #include <cctype>
+#include <chrono>
+#include <thread>
 
 namespace rb {
 
@@ -38,7 +43,7 @@ static bool IEqualsAscii(const std::string& a, const std::string& b) {
 
 static std::wstring NumToW(unsigned long long v) {
     wchar_t b[32];
-    swprintf_s(b, L"%llu", v);
+    swprintf(b, (int)sizeof(b)/sizeof(b[0]),L"%llu", v);
     return b;
 }
 
@@ -119,9 +124,14 @@ static std::wstring BuildSectionIni(const SectionIni& ini) {
 std::wstring AccountsIniPath() { return Join(DataDir(), L"accounts.ini"); }
 
 std::wstring NewAccountId() {
+#ifdef _WIN32
     LARGE_INTEGER t{};
     QueryPerformanceCounter(&t);
     return L"acc_" + NumToW((unsigned long long)t.QuadPart);
+#else
+    auto ms = std::chrono::steady_clock::now().time_since_epoch().count();
+    return L"acc_" + NumToW((unsigned long long)ms);
+#endif
 }
 
 // ============================================================
@@ -289,8 +299,9 @@ bool GetDefaultAccount(Account& out) {
 }
 
 // ============================================================
-// 加密工具（系统自带 advapi32 / crypt32，不引入 OpenSSL）
+// 加密工具（Windows：系统自带 advapi32 / crypt32；POSIX：PAL → OpenSSL）
 // ============================================================
+#ifdef _WIN32
 static bool HashDataHex(ALG_ID alg, DWORD provType, const void* data, DWORD len,
                         std::string& hex, int digestSize) {
     hex.clear();
@@ -357,6 +368,19 @@ static bool Sha256FileHex(const std::wstring& path, std::string& hex) {
     CloseHandle(f);
     return ok;
 }
+#else
+static bool Sha256FileHex(const std::wstring& path, std::string& hex) {
+    return pal::Sha256FileHex(path, hex);
+}
+#endif
+
+static bool Md5DataHex(const std::string& data, std::string& hex) {
+#ifdef _WIN32
+    return HashDataHex(CALG_MD5, PROV_RSA_FULL, data.data(), (DWORD)data.size(), hex, 16);
+#else
+    return pal::Md5Hex(data, hex);
+#endif
+}
 
 // ============================================================
 // 离线 UUID
@@ -368,7 +392,7 @@ std::wstring OfflineUuid(const std::wstring& playerName) {
     src += WideToUtf8(playerName);
 
     std::string hex;
-    if (!HashDataHex(CALG_MD5, PROV_RSA_FULL, src.data(), (DWORD)src.size(), hex, 16))
+    if (!Md5DataHex(src, hex))
         return L"";
 
     // byte6 高 4 位 = 3（版本）；对应 hex 第 13 个字符
@@ -507,6 +531,7 @@ static std::string JsonEscape(const std::string& s) {
 }
 
 static std::wstring RandomHex(int bytes) {
+#ifdef _WIN32
     BYTE buf[32];
     if (bytes > 32) bytes = 32;
     HCRYPTPROV prov = 0;
@@ -522,6 +547,9 @@ static std::wstring RandomHex(int bytes) {
         hex += t;
     }
     return Utf8ToWide(hex);
+#else
+    return Utf8ToWide(pal::RandomHex(bytes > 32 ? 32 : bytes));
+#endif
 }
 
 bool AuthlibParseLoginResponse(const std::string& json, Account& out,
@@ -622,7 +650,7 @@ AuthResult AuthlibLogin(const std::wstring& apiRoot, const std::wstring& usernam
         default:
             if (serverMsg.empty()) {
                 wchar_t b[128];
-                swprintf_s(b, L"登录失败（HTTP %d），请稍后再试", r.status);
+                swprintf(b, (int)sizeof(b)/sizeof(b[0]),L"登录失败（HTTP %d），请稍后再试", r.status);
                 r.errorMsg = b;
             } else {
                 r.errorMsg = serverMsg;
@@ -666,7 +694,7 @@ AuthResult AuthlibRefresh(Account acc) {
         r.errorMsg = L"登录状态已过期，请重新输入账号密码登录";
     } else if (r.errorMsg.empty()) {
         wchar_t b[128];
-        swprintf_s(b, L"令牌续期失败（HTTP %d）", r.status);
+        swprintf(b, (int)sizeof(b)/sizeof(b[0]),L"令牌续期失败（HTTP %d）", r.status);
         r.errorMsg = b;
     }
     return r;
@@ -799,7 +827,7 @@ bool EnsureAuthlibInjector(bool forceUpdate, std::wstring& err) {
     if (!sha.empty()) {
         std::string actual;
         if (!Sha256FileHex(jar, actual) || !IEqualsAscii(actual, WideToUtf8(sha))) {
-            DeleteFileW(jar.c_str());
+            pal::RemoveFile(jar);
             err = L"authlib-injector 哈希校验失败（文件可能损坏或被篡改），已删除";
             return false;
         }
@@ -891,7 +919,7 @@ static std::wstring MsErrorText(const json::Value& v, const std::wstring& fallba
 
 static std::wstring HttpCodeText(int status) {
     wchar_t b[32];
-    swprintf_s(b, L"（HTTP %d）", status);
+    swprintf(b, (int)sizeof(b)/sizeof(b[0]),L"（HTTP %d）", status);
     return b;
 }
 
@@ -1170,16 +1198,31 @@ bool MicrosoftLogin(const std::wstring& clientId,
     if (!MsStartDeviceCode(clientId, dc, err)) return false;
     if (onCode) onCode(dc);
 
+#ifdef _WIN32
     DWORD started = GetTickCount();
+#else
+    auto started = std::chrono::steady_clock::now();
+#endif
     int interval = dc.interval;
     while (true) {
         if (canceled && canceled()) { err = L"已取消微软登录"; return false; }
-        if ((int)((GetTickCount() - started) / 1000) > dc.expiresIn) {
+#ifdef _WIN32
+        bool expired = (int)((GetTickCount() - started) / 1000) > dc.expiresIn;
+#else
+        long elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - started).count();
+        bool expired = elapsedSec > dc.expiresIn;
+#endif
+        if (expired) {
             err = L"代码已过期（有效期 " + NumToW((unsigned long long)dc.expiresIn) +
                   L" 秒），请重新点「微软登录」拿到新代码。";
             return false;
         }
+#ifdef _WIN32
         Sleep((DWORD)interval * 1000);
+#else
+        std::this_thread::sleep_for(std::chrono::seconds(interval));
+#endif
 
         std::wstring msAccess, msRefresh, e;
         MsPollResult r = MsPollDeviceToken(clientId, dc.deviceCode, msAccess, msRefresh, e);

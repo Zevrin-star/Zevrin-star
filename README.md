@@ -785,3 +785,41 @@ rockbox-launcher/
 
 - 本项目为学习用的开源原型，与 Mojang / Microsoft 无关
 - 只加速官方资源的下载分发，不修改游戏本体，不分发游戏文件
+
+---
+
+## 🖥 跨平台移植（Linux · Qt 6 Widgets）
+
+业务逻辑（账号 / 版本安装 / 启动拼装 / 模组 / 实例打包 / 语言）与界面层拆开：
+平台相关调用全部走 `src/pal.h` 定义的平台抽象层（PAL），业务模块不直接碰 Win32 / POSIX。
+
+| 层 | Windows | Linux |
+| --- | --- | --- |
+| 界面 | `src/ui.cpp`（Win32 GDI 自绘） | `src/qt_main.cpp` + `src/main_window.cpp`（Qt 6 Widgets） |
+| 网络 | `src/net_win32.cpp`（WinHTTP） | `src/net_posix.cpp`（libcurl，断点续传） |
+| PAL | `src/pal_win32.cpp`（wincrypt / CreateProcess） | `src/pal_posix.cpp`（OpenSSL / fork·exec） |
+| 共享 | `src/net.cpp`（版本清单解析）、其余业务模块双平台共用 | 同左 |
+
+### Linux 构建依赖
+
+```bash
+# Debian / Ubuntu
+sudo apt install g++ cmake qt6-base-dev libcurl4-openssl-dev libssl-dev
+```
+
+```bash
+mkdir build && cd build
+cmake ..
+make -j4
+```
+
+### 自测（控制台，不进 GUI）
+
+```bash
+./auth_selftest                 # 离线账号 / 令牌 / 启动参数
+./launch_selftest ../tests/data/1.21.4.json   # JSON 解析 / 版本元数据 / 启动命令行
+./net_selftest                  # 多源择优 + 清单解析
+```
+
+> 进度：Linux 核心业务层已对象级编译通过、上述离线自测全绿；Qt 界面目前是骨架
+> （实例列表 + 启动接线），下载中心 / 模组 / 设置等页面待按旧 Win32 界面逐页复刻到 Qt 控件与 QSS。

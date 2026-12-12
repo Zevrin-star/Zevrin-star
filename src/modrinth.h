@@ -1,10 +1,15 @@
 // RockBox Launcher｜岩匣启动器 —— 模组 / 整合包（Modrinth 开放 API）
 #pragma once
+#ifdef _WIN32
 #ifndef UNICODE
 #define UNICODE
 #endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include <string>
 #include <vector>
 #include "net.h"

@@ -1,10 +1,15 @@
-// RockBox Launcher｜岩匣启动器 —— 网络模块（WinHTTP + 断点续传 + 进度回调）
+// RockBox Launcher｜岩匣启动器 —— 网络模块（断点续传 + 进度回调）
 #pragma once
+#ifdef _WIN32
 #ifndef UNICODE
 #define UNICODE
 #endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include <functional>
 #include <string>
 #include <vector>
@@ -18,7 +23,7 @@ bool HttpGet(const std::wstring& url, std::string& body, std::wstring& err);
 
 // 短预算 GET（单次尝试约 10~15 秒就放弃），给"多来源择优"探测用
 bool HttpGetQuick(const std::wstring& url, std::string& body, std::wstring& err,
-                  DWORD* elapsedMs = nullptr);
+                  unsigned long* elapsedMs = nullptr);
 
 // 下载到文件：支持断点续传（.part 临时文件 + Range 请求），完成后改名
 bool HttpDownload(const std::wstring& url, const std::wstring& dest,

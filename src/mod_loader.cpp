@@ -4,9 +4,11 @@
 #include "jsonmini.h"
 #include "zipfix.h"
 #include "mc_launch.h"
+#include "pal.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 
 namespace rb {
 
@@ -213,27 +215,16 @@ bool InstallForge(const std::wstring& mcVersion, const std::wstring& forgeVersio
 
     tick(30, L"运行 Forge 安装器（可能要一两分钟）…");
 
-    std::wstring cmd = QuoteArg(java) + L" -jar " + QuoteArg(installer) + L" --installClient";
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-    buf.push_back(L'\0');
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(java.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, DataDir().c_str(), &si, &pi)) {
-        err = L"启动 Forge 安装器失败（错误码 " + std::to_wstring(GetLastError()) + L"）";
+    std::vector<std::wstring> argv = { java, L"-jar", installer, L"--installClient" };
+    rb::pal::ProcResult res;
+    if (!rb::pal::RunProcess(argv, DataDir(), res, err)) {
+        err = L"启动 Forge 安装器失败：" + err;
         return false;
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    if (code != 0) {
+    if (res.exitCode != 0) {
         wchar_t b[200];
-        swprintf_s(b, L"Forge 安装器返回失败（退出码 %lu）。\n"
-                      L"日志一般在 rb-data/logs 或安装器输出的控制台里。", code);
+        swprintf(b, 200, L"Forge 安装器返回失败（退出码 %d）。\n"
+                      L"日志一般在 rb-data/logs 或安装器输出的控制台里。", res.exitCode);
         err = b;
         return false;
     }
@@ -245,17 +236,10 @@ bool InstallForge(const std::wstring& mcVersion, const std::wstring& forgeVersio
         outVersionId = candidate;
     } else {
         // 名字可能不一样，扫一遍 versions/
-        std::wstring pattern = Join(VersionsDir(), L"*");
-        WIN32_FIND_DATAW fd{};
-        HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                std::wstring name = fd.cFileName;
-                if (name.find(L"forge") == std::wstring::npos) continue;
-                if (FileExists(Join(VersionDirPath(name), name + L".json"))) outVersionId = name;
-            } while (FindNextFileW(h, &fd));
-            FindClose(h);
+        for (const std::wstring& entry : pal::ListEntries(VersionsDir(), true)) {
+            std::wstring name = FileNameOf(entry);
+            if (name.find(L"forge") == std::wstring::npos) continue;
+            if (FileExists(Join(VersionDirPath(name), name + L".json"))) outVersionId = name;
         }
     }
 
@@ -366,25 +350,16 @@ static void EnsureLauncherProfiles() {
 
 static bool RunJavaInstaller(const std::wstring& java, const std::wstring& jar,
                              const std::wstring& args, std::wstring& err) {
-    std::wstring cmd = QuoteArg(java) + L" -jar " + QuoteArg(jar) + L" " + args;
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-    buf.push_back(L'\0');
+    std::vector<std::wstring> argv = { java, L"-jar", jar };
+    for (const std::wstring& a : SplitArgs(args)) argv.push_back(a);
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(java.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, DataDir().c_str(), &si, &pi)) {
-        err = L"启动安装器失败（错误码 " + std::to_wstring(GetLastError()) + L"）";
+    rb::pal::ProcResult res;
+    if (!rb::pal::RunProcess(argv, DataDir(), res, err)) {
+        err = L"启动安装器失败：" + err;
         return false;
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    if (code != 0) {
-        err = L"安装器返回失败（退出码 " + std::to_wstring(code) + L"）。\n"
+    if (res.exitCode != 0) {
+        err = L"安装器返回失败（退出码 " + std::to_wstring(res.exitCode) + L"）。\n"
               L"多数是 Java 版本不对：1.21 之后需要 Java 21+。";
         return false;
     }
@@ -394,17 +369,11 @@ static bool RunJavaInstaller(const std::wstring& java, const std::wstring& jar,
 // 装完后去 versions/ 里认一下刚生成的目录（名字里带关键字）
 static std::wstring FindVersionDirByKeyword(const std::wstring& keyword) {
     std::wstring found;
-    std::wstring pattern = Join(VersionsDir(), L"*");
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return found;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        std::wstring name = fd.cFileName;
+    for (const std::wstring& entry : pal::ListEntries(VersionsDir(), true)) {
+        std::wstring name = FileNameOf(entry);
         if (name.find(keyword) == std::wstring::npos) continue;
         if (FileExists(Join(VersionDirPath(name), name + L".json"))) found = name;
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    }
     return found;
 }
 
@@ -470,9 +439,12 @@ static bool PrefetchNeoForgeLibraries(const std::wstring& installerJar,
         size_t sep = dir.find_last_of(L"\\/");
         if (sep != std::wstring::npos) EnsureDir(dir.substr(0, sep));
 
-        WIN32_FILE_ATTRIBUTE_DATA fa{};
-        if (GetFileAttributesExW(it.dst.c_str(), GetFileExInfoStandard, &fa) &&
-            fa.nFileSizeLow > 0) continue;
+        {
+            std::error_code ec;
+            std::uintmax_t sz = std::filesystem::file_size(
+                std::filesystem::path(WideToUtf8(it.dst)), ec);
+            if (!ec && sz > 0) continue;
+        }
 
         std::string u = it.url;
         std::string prefix1 = "https://maven.neoforged.net/releases";

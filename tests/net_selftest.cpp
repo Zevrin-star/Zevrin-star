@@ -1,34 +1,39 @@
-// 网络层独立小测试：在真实 Windows 上验证"自动择优拉清单"这条链路
-// 用法：net_selftest.exe            —— 逐个源用短预算探测，打印能否用与耗时
-//      net_selftest.exe <url>      —— 只测这一个地址（宽预算）
+// 网络层独立小测试：验证"自动择优拉清单"这条链路
+// 用法：net_selftest            —— 逐个源用短预算探测，打印能否用与耗时
+//      net_selftest <url>      —— 只测这一个地址（宽预算）
 #include "../src/net.h"
+#include "../src/core.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
+#include <chrono>
 
-static std::string U8(const std::wstring& w) {
-    if (w.empty()) return "";
-    int need = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-    std::string s(need, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), need, nullptr, nullptr);
-    return s;
-}
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+static std::string U8(const std::wstring& w) { return rb::WideToUtf8(w); }
 
 struct Src { const wchar_t* name; const wchar_t* url; };
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
+#endif
 
     if (argc > 1) {
         std::wstring url(argv[1], argv[1] + strlen(argv[1]));
-        DWORD t0 = GetTickCount();
+        auto t0 = std::chrono::steady_clock::now();
         std::string body;
         std::wstring err;
         bool ok = rb::HttpGet(url, body, err);
-        printf("url = %s\nok = %s\nbytes = %d\nelapsed_ms = %lu\nerr = %s\n",
+        auto el = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        printf("url = %s\nok = %s\nbytes = %d\nelapsed_ms = %ld\nerr = %s\n",
                U8(url).c_str(), ok ? "true" : "false", (int)body.size(),
-               (unsigned long)(GetTickCount() - t0), U8(err).c_str());
+               (long)el, U8(err).c_str());
         return ok ? 0 : 1;
     }
 
@@ -42,10 +47,10 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < srcs.size(); ++i) {
         std::string body;
         std::wstring err;
-        DWORD ms = 0;
+        unsigned long ms = 0;
         bool ok = rb::HttpGetQuick(srcs[i].url, body, err, &ms);
         printf("[%d] %-28s ok=%s bytes=%d ms=%lu%s\n", (int)i, U8(srcs[i].name).c_str(),
-               ok ? "true" : "false", (int)body.size(), (unsigned long)ms,
+               ok ? "true" : "false", (int)body.size(), ms,
                ok ? "" : ("  err=" + U8(err)).c_str());
 
         if (ok && chosen == (size_t)-1) {

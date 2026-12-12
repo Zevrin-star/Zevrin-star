@@ -1,7 +1,10 @@
 #include "updater.h"
+#include "core.h"
 #include <stdlib.h>
 #include <string>
 #include <vector>
+#include <fstream>
+#include <filesystem>
 
 namespace rb {
 
@@ -58,6 +61,7 @@ int CompareVersion(const std::wstring& a, const std::wstring& b) {
 }
 
 // ---------------- 包体检 ----------------
+#ifdef _WIN32
 bool PeInfo(const std::wstring& path, long long* bytesOut) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -169,5 +173,26 @@ int RunUpdateHelper(int argc, wchar_t** argv) {
     DeleteFileW(bak.c_str());
     return 0;
 }
+#else
+// Linux 等平台：PE 自替换助手不适用，自动更新交给包管理器 / 手动下载
+bool PeInfo(const std::wstring& path, long long* bytesOut) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::path(WideToUtf8(path));
+    std::uintmax_t sz = std::filesystem::file_size(p, ec);
+    if (ec) return false;
+    if (sz < 100 * 1024) return false;    // 太小了，多半是错误页/HTML
+    if (bytesOut) *bytesOut = (long long)sz;
+    return true;
+}
+
+bool LaunchUpdateHelper(const std::wstring&, std::wstring& err) {
+    err = L"当前平台暂不支持自动更新，请手动下载新版本";
+    return false;
+}
+
+bool IsUpdateHelperMode(int, wchar_t**) { return false; }
+
+int RunUpdateHelper(int, wchar_t**) { return 4; }
+#endif
 
 } // namespace rb

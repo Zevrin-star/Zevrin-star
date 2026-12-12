@@ -3,11 +3,13 @@
 //   加 --net 参数才会真的请求 LittleSkin / 下载 authlib-injector。
 #include "auth.h"
 #include "core.h"
+#include "pal.h"
 
 #include <cstdio>
 #include <string>
 #include <cwctype>
 #include <cstring>
+#include <filesystem>
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -98,7 +100,7 @@ static void TestMakeOfflineAccount() {
 // ---------- 3. 账号存取 ----------
 static void TestAccountStorage() {
     std::printf("\n== 3. account storage ==\n");
-    DeleteFileW(rb::AccountsIniPath().c_str());
+    rb::pal::RemoveFile(rb::AccountsIniPath());
 
     rb::Account a1;
     std::wstring err;
@@ -242,7 +244,7 @@ static void TestInjectorArg() {
     al.accessToken = L"tok";
 
     // jar 不存在 → 不给参数（避免 -javaagent 指向不存在的文件导致 JVM 直接崩）
-    DeleteFileW(rb::AuthlibInjectorJarPath().c_str());
+    rb::pal::RemoveFile(rb::AuthlibInjectorJarPath());
     Check(rb::BuildJavaAgentArg(al).empty(), "no arg when jar missing");
 
     // 放一个假 jar，检查参数格式
@@ -260,7 +262,7 @@ static void TestInjectorArg() {
           "side=client flag added");
 
     // 清掉假 jar，别影响真实测试
-    DeleteFileW(rb::AuthlibInjectorJarPath().c_str());
+    rb::pal::RemoveFile(rb::AuthlibInjectorJarPath());
 }
 
 // ---------- 7. 联网（可选） ----------
@@ -286,13 +288,11 @@ static void TestNetwork() {
     bool inj = rb::EnsureAuthlibInjector(false, err);
     Check(inj, "ensure authlib-injector", U8(err));
     if (inj) {
-        WIN32_FILE_ATTRIBUTE_DATA fad{};
-        GetFileAttributesExW(rb::AuthlibInjectorJarPath().c_str(), GetFileExInfoStandard, &fad);
-        LARGE_INTEGER sz{};
-        sz.LowPart = fad.nFileSizeLow;
-        sz.HighPart = (LONG)fad.nFileSizeHigh;
-        Check(sz.QuadPart > 100 * 1024, "injector jar size sensible (bytes)",
-              std::to_string(sz.QuadPart));
+        std::error_code szEc;
+        std::uintmax_t sz = std::filesystem::file_size(
+            std::filesystem::path(rb::WideToUtf8(rb::AuthlibInjectorJarPath())), szEc);
+        Check(!szEc && sz > 100 * 1024, "injector jar size sensible (bytes)",
+              std::to_string((unsigned long long)sz));
         Check(!rb::AuthlibInjectorVersion().empty(), "injector version recorded",
               U8(rb::AuthlibInjectorVersion()));
 

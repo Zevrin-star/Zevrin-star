@@ -1,5 +1,7 @@
 // RockBox Launcher｜岩匣启动器 —— 核心模块实现
+// 平台原语走 PAL（pal.h），本文件只保留业务逻辑（ini / 配置 / 镜像 / 实例）。
 #include "core.h"
+#include "pal.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -9,118 +11,30 @@ namespace rb {
 // ============================================================
 // 路径
 // ============================================================
-std::wstring ExeDir() {
-    static std::wstring cached;
-    if (!cached.empty()) return cached;
+std::wstring ExeDir()       { return pal::ExeDir(); }
+std::wstring Join(const std::wstring& a, const std::wstring& b) { return pal::Join(a, b); }
+std::wstring FileNameOf(const std::wstring& path) { return pal::FileNameOf(path); }
 
-    wchar_t buf[1024];
-    DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
-    if (n == 0) {
-        cached = L".";
-        return cached;
-    }
-    std::wstring p(buf, n);
-    size_t s = p.find_last_of(L"\\/");
-    cached = (s == std::wstring::npos) ? L"." : p.substr(0, s);
-    return cached;
-}
-
-std::wstring Join(const std::wstring& a, const std::wstring& b) {
-    if (b.empty()) return a;
-    // 绝对路径直接返回
-    if (b.size() >= 2 && b[1] == L':') return b;
-    if (b[0] == L'\\' || b[0] == L'/') return b;
-
-    std::wstring r = a;
-    if (!r.empty() && (r.back() == L'\\' || r.back() == L'/')) r.pop_back();
-    r += L'\\';
-    r += b;
-    return r;
-}
-
-std::wstring FileNameOf(const std::wstring& path) {
-    size_t s = path.find_last_of(L"\\/");
-    return (s == std::wstring::npos) ? path : path.substr(s + 1);
-}
-
-std::wstring DataDir()      { return Join(ExeDir(), L"rb-data"); }
+std::wstring DataDir()      { return pal::DataDir(); }
 std::wstring InstancesDir() { return Join(DataDir(), L"instances"); }
 std::wstring VersionsDir()  { return Join(DataDir(), L"versions"); }
 std::wstring CacheDir()     { return Join(DataDir(), L"cache"); }
 
-bool DirExists(const std::wstring& path) {
-    if (path.empty()) return false;
-    DWORD attr = GetFileAttributesW(path.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-bool FileExists(const std::wstring& path) {
-    if (path.empty()) return false;
-    DWORD attr = GetFileAttributesW(path.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-bool EnsureDir(const std::wstring& dir) {
-    if (dir.empty()) return false;
-    if (DirExists(dir)) return true;
-
-    std::wstring parent = dir;
-    size_t s = parent.find_last_of(L"\\/");
-    if (s != std::wstring::npos) {
-        std::wstring up = parent.substr(0, s);
-        // "C:" 这类根路径不再向上
-        if (up.size() >= 2 && up.back() != L':') EnsureDir(up);
-    }
-    CreateDirectoryW(dir.c_str(), nullptr);
-    return DirExists(dir);
-}
+bool DirExists(const std::wstring& path)  { return pal::DirExists(path); }
+bool FileExists(const std::wstring& path) { return pal::FileExists(path); }
+bool EnsureDir(const std::wstring& dir)   { return pal::EnsureDir(dir); }
 
 // ============================================================
 // 编码
 // ============================================================
-std::wstring Utf8ToWide(const std::string& s) {
-    if (s.empty()) return std::wstring();
-    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-    if (len <= 0) return std::wstring();
-    std::wstring out((size_t)len, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &out[0], len);
-    return out;
-}
-
-std::string WideToUtf8(const std::wstring& s) {
-    if (s.empty()) return std::string();
-    int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return std::string();
-    std::string out((size_t)len, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &out[0], len, nullptr, nullptr);
-    return out;
-}
+std::wstring Utf8ToWide(const std::string& s)  { return pal::Utf8ToWide(s); }
+std::string  WideToUtf8(const std::wstring& s) { return pal::WideToUtf8(s); }
 
 // ============================================================
-// 文本文件读写（UTF-8，自带 BOM 时跳过）
+// 文本文件读写（UTF-8，自带 BOM 时跳过；写入时补 BOM）
 // ============================================================
 bool ReadFileUtf8(const std::wstring& path, std::string& out) {
-    out.clear();
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(h, &size) || size.QuadPart > (LONGLONG)64 * 1024 * 1024) {
-        CloseHandle(h);
-        return false;
-    }
-    out.resize((size_t)size.QuadPart);
-    DWORD read = 0;
-    if (!out.empty() &&
-        !ReadFile(h, &out[0], (DWORD)out.size(), &read, nullptr)) {
-        CloseHandle(h);
-        out.clear();
-        return false;
-    }
-    out.resize(read);
-    CloseHandle(h);
-
+    if (!pal::ReadFileUtf8(path, out)) return false;
     if (out.size() >= 3 && (unsigned char)out[0] == 0xEF &&
         (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF)
         out.erase(0, 3);
@@ -128,22 +42,13 @@ bool ReadFileUtf8(const std::wstring& path, std::string& out) {
 }
 
 bool WriteFileUtf8(const std::wstring& path, const std::string& text) {
-    // 只有真带目录分隔符时才建父目录；原先没判断，纯文件名会被建成一个同名目录
     size_t sep = path.find_last_of(L"\\/");
     if (sep != std::wstring::npos && sep > 0)
         EnsureDir(path.substr(0, sep));
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-
-    // UTF-8 BOM：让 Windows 记事本也能正确识别中文
-    const unsigned char bom[3] = {0xEF, 0xBB, 0xBF};
-    DWORD written = 0;
-    WriteFile(h, bom, 3, &written, nullptr);
-    if (!text.empty())
-        WriteFile(h, text.data(), (DWORD)text.size(), &written, nullptr);
-    CloseHandle(h);
-    return true;
+    std::string body;
+    body.append("\xEF\xBB\xBF", 3);
+    body.append(text);
+    return pal::WriteFileUtf8(path, body);
 }
 
 // ============================================================
@@ -248,8 +153,6 @@ void Config::Save() const {
 // ============================================================
 // 镜像源
 // ============================================================
-// 顺序即"自动择优"的探测顺序：官方源通常最快，其次主镜像域名，
-// 备用域名 bmclapi2 最近经常首包四十多秒才回 302，只作最后兜底。
 const std::vector<Mirror>& Mirrors() {
     static const std::vector<Mirror> list = {
         { L"auto",      L"自动择优（官方 → 国内镜像）",
@@ -335,21 +238,14 @@ bool WriteInstance(const Instance& inst) {
 
 std::vector<Instance> ListInstances() {
     std::vector<Instance> out;
-    std::wstring pat = Join(InstancesDir(), L"*");
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return out;
-
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        std::wstring n = fd.cFileName;
+    for (const std::wstring& full : pal::ListEntries(InstancesDir(), true)) {
+        std::wstring n = FileNameOf(full);
         if (n == L"." || n == L"..") continue;
         Instance inst;
         ReadInstance(n, inst);
         if (inst.name.empty()) inst.name = n;
         out.push_back(inst);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    }
     return out;
 }
 
@@ -378,7 +274,6 @@ bool CreateInstance(const std::wstring& name, const std::wstring& version,
     inst.loader = loader.empty() ? L"Vanilla" : loader;
     WriteInstance(inst);
 
-    // 实例内放一份说明，方便手动排查
     std::wstring readme = Join(dir, L"README.txt");
     std::wstring txt = L"RockBox Launcher 实例目录\r\n"
                        L"名称：" + safe + L"\r\n"
@@ -390,64 +285,12 @@ bool CreateInstance(const std::wstring& name, const std::wstring& version,
     return true;
 }
 
-static bool RemoveTree(const std::wstring& dir, std::wstring& err) {
-    // 先把目录下所有文件/子目录标记为可写并删除（只读属性会导致删除失败）
-    std::wstring pat = Join(dir, L"*");
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            std::wstring n = fd.cFileName;
-            if (n == L"." || n == L"..") continue;
-            std::wstring full = Join(dir, n);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                if (!RemoveTree(full, err)) { FindClose(h); return false; }
-            } else {
-                SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL);
-                DeleteFileW(full.c_str());
-            }
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    if (!RemoveDirectoryW(dir.c_str())) {
-        err = L"删除目录失败：" + dir;
-        return false;
-    }
-    return true;
-}
-
 bool DeleteInstance(const std::wstring& name, std::wstring& err) {
     std::wstring safe;
     if (!SanitizeName(name, safe, err)) return false;
     std::wstring dir = InstanceDir(safe);
     if (!DirExists(dir)) { err = L"实例不存在"; return false; }
-    return RemoveTree(dir, err);
-}
-
-static bool CopyTree(const std::wstring& src, const std::wstring& dst, std::wstring& err) {
-    if (!EnsureDir(dst)) { err = L"创建目录失败：" + dst; return false; }
-
-    std::wstring pat = Join(src, L"*");
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return true; // 空目录
-
-    do {
-        std::wstring n = fd.cFileName;
-        if (n == L"." || n == L"..") continue;
-        std::wstring s = Join(src, n);
-        std::wstring d = Join(dst, n);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!CopyTree(s, d, err)) { FindClose(h); return false; }
-        } else {
-            if (!CopyFileW(s.c_str(), d.c_str(), FALSE)) {
-                err = L"复制文件失败：" + n;
-                FindClose(h);
-                return false;
-            }
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    if (!pal::RemoveTree(dir)) { err = L"删除目录失败：" + dir; return false; }
     return true;
 }
 
@@ -463,7 +306,7 @@ bool CloneInstance(const std::wstring& src, const std::wstring& dst, std::wstrin
     std::wstring dstDir = InstanceDir(b);
     if (DirExists(dstDir)) { err = L"同名实例已存在：" + b; return false; }
 
-    if (!CopyTree(srcDir, dstDir, err)) return false;
+    if (!pal::CopyTree(srcDir, dstDir)) { err = L"复制实例失败"; return false; }
 
     Instance inst;
     inst.name = b;

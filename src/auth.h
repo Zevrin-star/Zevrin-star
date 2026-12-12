@@ -2,11 +2,16 @@
 //   离线账号：本地生成标准离线 UUID，不联网
 //   第三方皮肤站（LittleSkin 等）：走 Yggdrasil 协议登录，启动时注入 authlib-injector
 #pragma once
+#ifdef _WIN32
 #ifndef UNICODE
 #define UNICODE
 #endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include <functional>
 #include <string>
 #include <vector>

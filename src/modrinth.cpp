@@ -5,7 +5,9 @@
 #include "mc_install.h"
 
 #include <cstdio>
-#include <winhttp.h>
+#include <cstring>
+#include <chrono>
+#include "pal.h"
 
 namespace rb {
 
@@ -233,14 +235,14 @@ bool InstallFileToInstance(const std::wstring& instName, const ModFile& f,
         if (f.sha1.empty()) return true;
         std::string actual;
         if (Sha1FileHex(dest, actual) && Eqi(actual, WideToUtf8(f.sha1))) return true;
-        DeleteFileW(dest.c_str());
+        pal::RemoveFile(dest);
     }
 
     if (!HttpDownload(f.url, dest, nullptr, err)) return false;
     if (!f.sha1.empty()) {
         std::string actual;
         if (!Sha1FileHex(dest, actual) || !Eqi(actual, WideToUtf8(f.sha1))) {
-            DeleteFileW(dest.c_str());
+            pal::RemoveFile(dest);
             err = L"sha1 校验失败，文件可能没下完整，重试一次。";
             return false;
         }
@@ -254,41 +256,13 @@ bool InstallModToInstance(const std::wstring& instName, const ModFile& f, std::w
 
 // ---------------- 目录工具 ----------------
 static void DeleteTree(const std::wstring& dir) {
-    WIN32_FIND_DATAW fd;
-    std::wstring pat = Join(dir, L"*");
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-            std::wstring p = Join(dir, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) DeleteTree(p);
-            else DeleteFileW(p.c_str());
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    RemoveDirectoryW(dir.c_str());
+    pal::RemoveTree(dir);
 }
 
 static bool CopyTree(const std::wstring& src, const std::wstring& dst) {
     if (!DirExists(src)) return true;   // 没有 overrides 也算成功
     EnsureDir(dst);
-    WIN32_FIND_DATAW fd;
-    std::wstring pat = Join(src, L"*");
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return true;
-    bool ok = true;
-    do {
-        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-        std::wstring s = Join(src, fd.cFileName);
-        std::wstring d = Join(dst, fd.cFileName);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!CopyTree(s, d)) ok = false;
-        } else {
-            if (!CopyFileW(s.c_str(), d.c_str(), FALSE)) ok = false;
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return ok;
+    return pal::CopyTree(src, dst);
 }
 
 // ---------------- 装整合包 ----------------
@@ -304,7 +278,9 @@ bool InstallModpack(const std::wstring& instName, const ModFile& mrpack,
     };
 
     // 1. 下 .mrpack 到临时目录
-    std::wstring tmp = Join(CacheDir(), L"mrpack_" + std::to_wstring(GetTickCount()));
+    unsigned long long nowMs = (unsigned long long)
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    std::wstring tmp = Join(CacheDir(), L"mrpack_" + std::to_wstring(nowMs));
     EnsureDir(tmp);
     std::wstring pack = Join(tmp, L"pack.mrpack");
     tick(4, L"下载整合包…");
@@ -405,7 +381,7 @@ bool InstallModpack(const std::wstring& instName, const ModFile& mrpack,
             if (FileExists(dest) && !sha1.empty()) {
                 std::string actual;
                 if (Sha1FileHex(dest, actual) && Eqi(actual, WideToUtf8(sha1))) ok = true;
-                else { DeleteFileW(dest.c_str()); ok = HttpDownload(url, dest, nullptr, e); }
+                else { pal::RemoveFile(dest); ok = HttpDownload(url, dest, nullptr, e); }
             } else {
                 ok = HttpDownload(url, dest, nullptr, e);
             }
@@ -416,7 +392,7 @@ bool InstallModpack(const std::wstring& instName, const ModFile& mrpack,
             if (!ok) ++failed;
             ++done;
             wchar_t note[256];
-            swprintf_s(note, L"下载组件 %d/%d（失败 %d）", done, total, failed);
+            swprintf(note, 256, L"下载组件 %d/%d（失败 %d）", done, total, failed);
             tick(16 + (total ? done * 74 / total : 0), note);
         }
     }
@@ -433,7 +409,7 @@ bool InstallModpack(const std::wstring& instName, const ModFile& mrpack,
 
     if (failed > 0) {
         wchar_t b[160];
-        swprintf_s(b, L"%d 个文件下载失败（共 %d），游戏可能缺模组，可重试安装。", failed, total);
+        swprintf(b, 160, L"%d 个文件下载失败（共 %d），游戏可能缺模组，可重试安装。", failed, total);
         err = b;
         return false;   // 实例已建好，但如实报错，让用户知道要重试
     }

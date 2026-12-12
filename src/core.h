@@ -1,5 +1,6 @@
 // RockBox Launcher｜岩匣启动器 —— 核心模块（文件系统 / 配置 / 实例管理）
 #pragma once
+#ifdef _WIN32
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -8,6 +9,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include <string>
 #include <vector>
 

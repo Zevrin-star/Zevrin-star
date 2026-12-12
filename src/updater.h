@@ -5,6 +5,7 @@
 // 再把当前 exe 复制一份到临时目录当"助手"，由助手等本进程退出后替换文件并重启。
 // 全程只用 Win32，不引第三方库。
 #pragma once
+#ifdef _WIN32
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -13,6 +14,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include <string>
 
 namespace rb {

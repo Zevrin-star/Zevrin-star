@@ -1,11 +1,26 @@
 #include "mc_launch.h"
 #include "mc_install.h"
 #include "jsonmini.h"
+#include "pal.h"
 
 #include <map>
 #include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <filesystem>
 
 namespace rb {
+namespace fs = std::filesystem;
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <cstdlib>
+#endif
 
 // ============================================================
 // 命令行工具
@@ -54,6 +69,8 @@ std::vector<std::wstring> SplitArgs(const std::wstring& line) {
     return out;
 }
 
+// ---------------- 找 Java ----------------
+#ifdef _WIN32
 std::wstring FindJava(const std::wstring& configured) {
     if (!configured.empty() && FileExists(configured)) return configured;
 
@@ -62,9 +79,6 @@ std::wstring FindJava(const std::wstring& configured) {
         wchar_t found[MAX_PATH] = {0};
         if (SearchPathW(nullptr, n, nullptr, MAX_PATH, found, nullptr)) return found;
     }
-    // 扫描常见安装目录：Program Files 下每个厂商目录的子目录里找 bin\javaw.exe
-    // （Linux 侧交叉编译用 mingw，这里只用 Win32 API）
-    struct Root { const wchar_t* dir; };
     std::vector<std::wstring> found;
     const wchar_t* roots[] = {
         L"C:\\Program Files\\Java",
@@ -91,11 +105,61 @@ std::wstring FindJava(const std::wstring& configured) {
         FindClose(h);
     }
     if (!found.empty()) {
-        std::sort(found.begin(), found.end());   // 名字里带版本号，取字典序最大的那个
+        std::sort(found.begin(), found.end());
         return found.back();
     }
     return L"";
 }
+#else
+static std::wstring FindInPath(const std::string& exe) {
+    const char* path = std::getenv("PATH");
+    if (!path) return L"";
+    std::string sp = path;
+    size_t p = 0;
+    while (p < sp.size()) {
+        size_t colon = sp.find(':', p);
+        std::string dir = sp.substr(p, colon == std::string::npos ? std::string::npos : colon - p);
+        if (!dir.empty()) {
+            std::string cand = dir + "/" + exe;
+            if (pal::FileExists(Utf8ToWide(cand))) return Utf8ToWide(cand);
+        }
+        if (colon == std::string::npos) break;
+        p = colon + 1;
+    }
+    return L"";
+}
+
+std::wstring FindJava(const std::wstring& configured) {
+    if (!configured.empty() && FileExists(configured)) return configured;
+
+    // 1) PATH 里的 java / javaw
+    for (const char* exe : {"java", "javaw"}) {
+        std::wstring f = FindInPath(exe);
+        if (!f.empty()) return f;
+    }
+
+    // 2) 常见 Linux JVM 安装目录
+    const char* roots[] = {
+        "/usr/lib/jvm", "/usr/java", "/opt", "/usr/lib64/jvm"
+    };
+    std::vector<std::wstring> found;
+    for (const char* root : roots) {
+        std::error_code ec;
+        if (!fs::is_directory(root, ec)) continue;
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+            std::string cand = entry.path().string() + "/bin/java";
+            struct stat st;
+            if (stat(cand.c_str(), &st) == 0 && S_ISREG(st.st_mode))
+                found.push_back(Utf8ToWide(cand));
+        }
+    }
+    if (!found.empty()) {
+        std::sort(found.begin(), found.end());
+        return found.back();
+    }
+    return L"";
+}
+#endif
 
 // ============================================================
 // 规则（和安装器一致）
@@ -194,20 +258,22 @@ bool BuildLaunchPlan(const std::wstring& versionId, const std::wstring& instance
 
     std::wstring java = FindJava(cfg.javaPath);
     if (java.empty()) {
+#ifdef _WIN32
         err = L"没找到 Java。\n请在「全局设置」里指定 javaw.exe 的路径（Java 17 或 21 最稳）。";
+#else
+        err = L"没找到 Java。\n请安装 JRE/JDK 17 或 21，或在「全局设置」里指定 java 路径。";
+#endif
         return false;
     }
     out.javaExe = java;
 
     std::wstring versionDir = VersionDirPath(versionId);
-    // 加载器版本（Fabric/Forge）自己没有 client.jar，用父版本目录里的
     std::wstring jarOwner = meta.jarVersion.empty() ? versionId : meta.jarVersion;
     std::wstring jarDir = VersionDirPath(jarOwner);
     std::wstring clientJar = Join(jarDir, jarOwner + L".jar");
 
     std::wstring natives = NativesDir(versionId);
     if (!DirExists(natives) || meta.jarVersion.empty() == false) {
-        // 加载器版本目录里没有 natives：退回父版本的（原版安装时解压在那里）
         if (!DirExists(natives) && DirExists(NativesDir(jarOwner)))
             natives = NativesDir(jarOwner);
     }
@@ -216,12 +282,20 @@ bool BuildLaunchPlan(const std::wstring& versionId, const std::wstring& instance
         ? (meta.assetsLegacy.empty() ? L"legacy" : meta.assetsLegacy)
         : meta.assetIndex;
 
-    // classpath：客户端 jar + 所有普通库（绝对路径，用 ; 分隔）
+    // classpath 分隔符：Windows 用 ;，POSIX 用 :
+    const wchar_t cpSep =
+#ifdef _WIN32
+        L';';
+#else
+        L':';
+#endif
+
     std::wstring classpath = clientJar;
     for (const LibraryFile& lib : meta.libs) {
         if (lib.native) continue;
         std::wstring p = Join(LibrariesDir(), lib.path);
-        classpath += L";" + p;
+        classpath += cpSep;
+        classpath += p;
     }
 
     AuthLaunchArgs auth = BuildAuthLaunchArgs(acc);
@@ -247,19 +321,12 @@ bool BuildLaunchPlan(const std::wstring& versionId, const std::wstring& instance
     vars[L"launcher_name"]     = L"RockBoxLauncher";
     vars[L"launcher_version"]  = L"0.2.2";
     vars[L"library_directory"] = LibrariesDir();
-    vars[L"classpath_separator"] = L";";
+    vars[L"classpath_separator"] = cpSep;
 
-    // ---------- JVM 参数 ----------
     std::vector<std::wstring> jvm;
-    // 1) 皮肤站的 javaagent 必须放在 -cp 之前
     for (const std::wstring& a : auth.jvm) jvm.push_back(a);
-
-    // 2) 用户在全局设置里写的内存等参数
     for (const std::wstring& a : SplitArgs(cfg.jvmArgs)) jvm.push_back(a);
 
-    // 3) 版本 json 里的 arguments.jvm（含 -cp）
-    // 加载器版本（Fabric）自己会带一小段 jvm 参数（比如 -DFabricMcEmu），
-    // 而 -cp / -Djava.library.path 在父版本里，所以要把各层拼起来，不能只取第一层
     std::vector<std::wstring> jsonJvm;
     for (const json::Value& root : meta.argRoots) {
         const json::Value* args = root.Get("arguments");
@@ -271,14 +338,12 @@ bool BuildLaunchPlan(const std::wstring& versionId, const std::wstring& instance
         }
     }
     if (jsonJvm.empty()) {
-        // 老版本（1.12 及以前）没有 arguments，用固定的一套
         jsonJvm.push_back(L"-Djava.library.path=${natives_directory}");
         jsonJvm.push_back(L"-cp");
         jsonJvm.push_back(L"${classpath}");
     }
     for (const std::wstring& a : jsonJvm) jvm.push_back(Subst(a, vars));
 
-    // 4) log4j 配置（如果有）
     if (!meta.loggingArgument.empty() && !meta.loggingFileId.empty()) {
         std::wstring cfgFile = Join(Join(AssetsDir(), L"log_configs"), meta.loggingFileId);
         if (FileExists(cfgFile)) {
@@ -289,7 +354,6 @@ bool BuildLaunchPlan(const std::wstring& versionId, const std::wstring& instance
         }
     }
 
-    // ---------- 游戏参数 ----------
     std::vector<std::wstring> game;
     bool gotGameArgs = false;
     for (const json::Value& root : meta.argRoots) {
@@ -312,21 +376,17 @@ bool BuildLaunchPlan(const std::wstring& versionId, const std::wstring& instance
         }
     }
     if (!gotGameArgs) {
-        // 极端情况：json 里什么参数都没有，用账号参数兜底
         for (const std::wstring& a : auth.game) game.push_back(a);
     }
 
     std::vector<std::wstring> gameFinal;
     for (const std::wstring& a : game) gameFinal.push_back(Subst(a, vars));
 
-    // ---------- 组装 ----------
     out.args = jvm;
     for (const std::wstring& a : gameFinal) out.args.push_back(a);
-    // mainClass 在 -cp 之后，Mojang 的 jvm 参数里 -cp 是最后一个，所以直接接上
     out.args.insert(out.args.begin() + (int)jvm.size(),
                     meta.mainClass.empty() ? L"net.minecraft.client.main.Main" : meta.mainClass);
 
-    // 统一加引号（已经带引号的不重复加）
     for (std::wstring& a : out.args) {
         if (a.size() >= 2 && a.front() == L'"' && a.back() == L'"') continue;
         a = QuoteArg(a);
@@ -338,7 +398,10 @@ std::wstring DefaultGameLogPath() {
     return Join(Join(DataDir(), L"logs"), L"game.log");
 }
 
-// 读日志尾部（UTF-8 文本），拿不到就返回空串
+// ============================================================
+// 日志尾部
+// ============================================================
+#ifdef _WIN32
 static std::wstring ReadLogTail(const std::wstring& path, size_t maxBytes) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
@@ -362,9 +425,29 @@ static std::wstring ReadLogTail(const std::wstring& path, size_t maxBytes) {
     CloseHandle(h);
     return Utf8ToWide(data);
 }
+#else
+static std::wstring ReadLogTail(const std::wstring& path, size_t maxBytes) {
+    std::ifstream f(WideToUtf8(path), std::ios::binary | std::ios::ate);
+    if (!f) return L"";
+    long long len = (long long)f.tellg();
+    long long start = (len > (long long)maxBytes) ? len - (long long)maxBytes : 0;
+    f.seekg(start);
+    std::string data;
+    char buf[4096];
+    while (f) {
+        f.read(buf, sizeof(buf));
+        data.append(buf, (size_t)f.gcount());
+    }
+    return Utf8ToWide(data);
+}
+#endif
 
+// ============================================================
+// 拉起进程
+// ============================================================
+#ifdef _WIN32
 bool LaunchGameLogged(const LaunchPlan& plan, const std::wstring& logPath,
-                      std::wstring& err, DWORD waitMs, HANDLE* outProcess) {
+                      std::wstring& err, unsigned long waitMs, ProcHandle* outProcess) {
     err.clear();
     if (!EnsureDir(plan.workingDir)) {
         err = L"无法创建实例目录：" + plan.workingDir;
@@ -406,7 +489,7 @@ bool LaunchGameLogged(const LaunchPlan& plan, const std::wstring& logPath,
         DWORD e = GetLastError();
         CloseHandle(hLog);
         wchar_t b[256];
-        swprintf_s(b, L"启动失败（错误码 %lu）", e);
+        swprintf(b, 256, L"启动失败（错误码 %lu）", e);
         err = b;
         return false;
     }
@@ -421,7 +504,7 @@ bool LaunchGameLogged(const LaunchPlan& plan, const std::wstring& logPath,
             CloseHandle(pi.hProcess);
             std::wstring tail = ReadLogTail(logPath, 6000);
             wchar_t head2[512];
-            swprintf_s(head2, L"游戏进程刚启动就退出了（退出码 %lu）。\n\n日志：", code);
+            swprintf(head2, 512, L"游戏进程刚启动就退出了（退出码 %lu）。\n\n日志：", code);
             err = head2 + logPath + L"\n\n" + tail;
             return false;
         }
@@ -431,8 +514,93 @@ bool LaunchGameLogged(const LaunchPlan& plan, const std::wstring& logPath,
     else CloseHandle(pi.hProcess);
     return true;
 }
+#else
+static std::string UnquoteArg(const std::wstring& w) {
+    std::string s = WideToUtf8(w);
+    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+        std::string inner = s.substr(1, s.size() - 2);
+        std::string out;
+        for (size_t i = 0; i < inner.size(); ++i) {
+            if (inner[i] == '\\' && i + 1 < inner.size()) out.push_back(inner[++i]);
+            else out.push_back(inner[i]);
+        }
+        return out;
+    }
+    return s;
+}
 
-bool LaunchGame(const LaunchPlan& plan, std::wstring& err, HANDLE* outProcess) {
+bool LaunchGameLogged(const LaunchPlan& plan, const std::wstring& logPath,
+                      std::wstring& err, unsigned long waitMs, ProcHandle* outProcess) {
+    err.clear();
+    if (!EnsureDir(plan.workingDir)) {
+        err = L"无法创建实例目录：" + plan.workingDir;
+        return false;
+    }
+    size_t slash = logPath.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) EnsureDir(logPath.substr(0, slash));
+
+    // 日志头先写进去
+    std::string head = "=== RockBox 启动 ===\n";
+    head += "java: " + WideToUtf8(plan.javaExe) + "\n";
+    head += "命令行: ";
+    for (const std::wstring& a : plan.args) head += WideToUtf8(a) + " ";
+    head += "\n\n";
+    WriteFileUtf8(logPath, head);
+
+    std::vector<std::string> args;
+    args.push_back(WideToUtf8(plan.javaExe));
+    for (const std::wstring& a : plan.args) args.push_back(UnquoteArg(a));
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        err = L"fork 失败，无法启动游戏";
+        return false;
+    }
+    if (pid == 0) {
+        { int rc = chdir(WideToUtf8(plan.workingDir).c_str()); (void)rc; }
+        int lf = open(WideToUtf8(logPath).c_str(), O_WRONLY | O_APPEND, 0644);
+        if (lf >= 0) { dup2(lf, STDOUT_FILENO); dup2(lf, STDERR_FILENO); close(lf); }
+
+        std::vector<char*> cargv;
+        for (auto& a : args) cargv.push_back(a.data());
+        cargv.push_back(nullptr);
+        execvp(cargv[0], cargv.data());
+        _exit(127);
+    }
+
+    bool exited = false;
+    int exitCode = -1;
+    if (waitMs) {
+        auto t0 = std::chrono::steady_clock::now();
+        int st = 0;
+        while (true) {
+            pid_t r = waitpid(pid, &st, WNOHANG);
+            if (r == pid) {
+                exited = true;
+                exitCode = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+                break;
+            }
+            auto el = std::chrono::steady_clock::now() - t0;
+            if ((unsigned long)std::chrono::duration_cast<std::chrono::milliseconds>(el).count() > waitMs)
+                break;
+            usleep(100 * 1000);
+        }
+    }
+
+    if (exited) {
+        std::wstring tail = ReadLogTail(logPath, 6000);
+        wchar_t head2[512];
+        swprintf(head2, 512, L"游戏进程刚启动就退出了（退出码 %d）。\n\n日志：", exitCode);
+        err = head2 + logPath + L"\n\n" + tail;
+        return false;
+    }
+
+    if (outProcess) *outProcess = (ProcHandle)pid;
+    return true;
+}
+#endif
+
+bool LaunchGame(const LaunchPlan& plan, std::wstring& err, ProcHandle* outProcess) {
     return LaunchGameLogged(plan, DefaultGameLogPath(), err, 0, outProcess);
 }
 

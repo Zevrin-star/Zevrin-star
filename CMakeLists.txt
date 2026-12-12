@@ -3,10 +3,12 @@ project(RockBoxLauncher CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
 
-# ---------------- 主程序（GUI） ----------------
-add_executable(RockBox WIN32
-    src/ui.cpp
+# ------------------------------------------------------------------
+# 平台中立的业务模块（文件系统 / 配置 / 账号 / 安装 / 启动 / 模组 / 语言）
+# 这些模块只调 PAL（pal.h），不直接碰 Win32 / POSIX。
+set(BUSINESS_SOURCES
     src/core.cpp
     src/net.cpp
     src/auth.cpp
@@ -19,82 +21,89 @@ add_executable(RockBox WIN32
     src/instance_pack.cpp
     src/updater.cpp
     src/i18n.cpp
-    res/app.rc
 )
 
+if(WIN32)
+    # Windows：旧 Win32 GDI 界面 + WinHTTP 网络层
+    set(PLATFORM_SOURCES
+        src/net_win32.cpp
+        src/pal_win32.cpp
+        src/ui.cpp
+        res/app.rc
+    )
+    set(NET_PLATFORM_SOURCES src/net_win32.cpp src/pal_win32.cpp)
+    set(PLATFORM_LIBS
+        comctl32 winhttp comdlg32 shell32 ole32 user32 gdi32 advapi32 crypt32
+    )
+    set(SELFTEST_LIBS
+        winhttp advapi32 crypt32 user32 gdi32 shell32 ole32
+    )
+else()
+    # Linux / 桌面：Qt 6 Widgets 界面 + libcurl 网络层 + POSIX PAL
+    find_package(Qt6 COMPONENTS Widgets REQUIRED)
+    find_package(OpenSSL REQUIRED)
+    set(PLATFORM_SOURCES
+        src/net_posix.cpp
+        src/pal_posix.cpp
+        src/qt_main.cpp
+        src/main_window.cpp
+    )
+    set(NET_PLATFORM_SOURCES src/net_posix.cpp src/pal_posix.cpp)
+    set(PLATFORM_LIBS
+        Qt6::Widgets OpenSSL::Crypto curl pthread dl
+    )
+    set(SELFTEST_LIBS
+        OpenSSL::Crypto curl pthread dl
+    )
+endif()
+
+add_executable(RockBox ${BUSINESS_SOURCES} ${PLATFORM_SOURCES})
 target_include_directories(RockBox PRIVATE src)
+target_link_libraries(RockBox PRIVATE ${PLATFORM_LIBS})
 
-# 全部是 Windows 自带系统库，没有第三方依赖
-# crypt32 + advapi32：账号模块的 MD5 / SHA256 / 随机数
-target_link_libraries(RockBox PRIVATE
-    comctl32 winhttp comdlg32 shell32 ole32 user32 gdi32 advapi32 crypt32
-)
-
-# ---------------- 账号模块自测（控制台） ----------------
+# ------------------------------------------------------------------
+# 控制台自测（账号 / 网络 / 安装启动），不参与 GUI 打包
 add_executable(auth_selftest
     tests/auth_selftest.cpp
-    src/auth.cpp
-    src/core.cpp
-    src/net.cpp
-    src/jsonmini.cpp
-)
+    src/auth.cpp src/core.cpp src/net.cpp src/jsonmini.cpp
+    ${NET_PLATFORM_SOURCES})
+target_include_directories(auth_selftest PRIVATE src)
+target_link_libraries(auth_selftest PRIVATE ${SELFTEST_LIBS})
 
 add_executable(net_selftest
     tests/net_selftest.cpp
-    src/net.cpp
-    src/core.cpp
-)
+    src/net.cpp src/core.cpp
+    ${NET_PLATFORM_SOURCES})
+target_include_directories(net_selftest PRIVATE src)
+target_link_libraries(net_selftest PRIVATE ${SELFTEST_LIBS})
+
 add_executable(launch_selftest
     tests/launch_selftest.cpp
-    src/auth.cpp
-    src/core.cpp
-    src/net.cpp
-    src/jsonmini.cpp
-    src/mc_install.cpp
-    src/mc_launch.cpp
-    src/mod_loader.cpp
-    src/zipfix.cpp
-)
-target_include_directories(auth_selftest PRIVATE src)
-target_link_libraries(auth_selftest PRIVATE
-    winhttp advapi32 crypt32 user32 gdi32 shell32 ole32
-)
-
-target_include_directories(net_selftest PRIVATE src)
+    src/auth.cpp src/core.cpp src/net.cpp src/jsonmini.cpp
+    src/mc_install.cpp src/mc_launch.cpp src/mod_loader.cpp
+    src/modrinth.cpp src/zipfix.cpp src/instance_pack.cpp
+    src/updater.cpp src/i18n.cpp
+    ${NET_PLATFORM_SOURCES})
 target_include_directories(launch_selftest PRIVATE src)
-target_link_libraries(net_selftest PRIVATE
-    winhttp advapi32 crypt32 user32 gdi32 shell32 ole32
-)
-target_link_libraries(launch_selftest PRIVATE
-    winhttp advapi32 crypt32 user32 gdi32 shell32 ole32
-)
+target_link_libraries(launch_selftest PRIVATE ${SELFTEST_LIBS})
 
+# ------------------------------------------------------------------
+# 编译选项
 if(MINGW)
-    # 交叉编译 / MinGW-w64：宽字符入口 + 完全静态链接（单文件便携的关键）
     target_compile_options(RockBox PRIVATE
         -municode -Wall -Wextra -Wno-unused-parameter
         -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
     target_link_options(RockBox PRIVATE
         -municode -mwindows -static -static-libgcc -static-libstdc++ -s)
-
-    target_compile_options(auth_selftest PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
-    target_link_options(auth_selftest PRIVATE
-        -static -static-libgcc -static-libstdc++)
-
-    target_compile_options(launch_selftest PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
-    target_compile_options(net_selftest PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
-    target_link_options(net_selftest PRIVATE
-        -static -static-libgcc -static-libstdc++)
-    target_link_options(launch_selftest PRIVATE
-        -static -static-libgcc -static-libstdc++)
 endif()
 
 if(MSVC)
     target_compile_options(RockBox PRIVATE /utf-8 /W3 /O2)
     set_target_properties(RockBox PROPERTIES
         LINK_FLAGS "/SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup")
-    target_compile_options(auth_selftest PRIVATE /utf-8 /W3 /O2)
+endif()
+
+if(NOT WIN32)
+    target_compile_options(RockBox PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
 endif()

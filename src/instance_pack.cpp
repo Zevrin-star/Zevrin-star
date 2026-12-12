@@ -2,62 +2,46 @@
 #include "instance_pack.h"
 #include "core.h"
 #include "zipfix.h"
+#include "pal.h"
 
-#include <windows.h>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 #include <string>
+#include <fstream>
+#include <sstream>
 
 namespace rb {
 namespace {
 
 // ---------------------------------------------------------------- 基础 IO
 bool ReadAllW(const std::wstring& path, std::vector<unsigned char>& out) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) { CloseHandle(h); return false; }
-    out.resize((size_t)sz.QuadPart);
-    DWORD rd = 0;
-    bool ok = true;
-    if (!out.empty()) ok = ReadFile(h, out.data(), (DWORD)out.size(), &rd, nullptr) && rd == out.size();
-    CloseHandle(h);
-    if (!ok) out.clear();
-    return ok;
+    std::ifstream f(WideToUtf8(path), std::ios::binary);
+    if (!f) return false;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const std::string& s = ss.str();
+    out.assign(s.begin(), s.end());
+    return true;
 }
 
 bool WriteAllW(const std::wstring& path, const std::vector<unsigned char>& data) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD wr = 0;
-    bool ok = true;
-    if (!data.empty()) ok = WriteFile(h, data.data(), (DWORD)data.size(), &wr, nullptr) && wr == data.size();
-    CloseHandle(h);
-    return ok;
+    std::ofstream f(WideToUtf8(path), std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    if (!data.empty()) f.write((const char*)data.data(), (std::streamsize)data.size());
+    return f.good();
 }
 
 // 递归收集目录下所有文件，rel 用 '/' 分隔（相对 srcDir）
 void WalkFiles(const std::wstring& dir, const std::wstring& relPrefix,
                std::vector<std::wstring>& rels) {
-    std::wstring pat = Join(dir, L"*");
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        std::wstring n = fd.cFileName;
+    for (const std::wstring& full : pal::ListEntries(dir, false)) {
+        std::wstring n = FileNameOf(full);
         if (n == L"." || n == L"..") continue;
-        std::wstring full = Join(dir, n);
         std::wstring rel = relPrefix.empty() ? n : relPrefix + L"/" + n;
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            WalkFiles(full, rel, rels);
-        } else {
-            rels.push_back(rel);
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+        if (DirExists(full)) WalkFiles(full, rel, rels);
+        else rels.push_back(rel);
+    }
 }
 
 // ---------------------------------------------------------------- zip 读写小工具
