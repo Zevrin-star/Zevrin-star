@@ -22,6 +22,7 @@ class QTabWidget;
 #include "net.h"
 #include "modrinth.h"
 #include "mc_install.h"
+#include "auth.h"
 
 namespace RockBox {
 
@@ -50,6 +51,10 @@ struct NetState {
     std::wstring detail;
     std::wstring inst;
     std::wstring subDir;
+
+    // 账号登录结果
+    rb::Account acc;
+    std::wstring note;
 };
 
 class Worker : public QObject {
@@ -65,12 +70,19 @@ public slots:
     void installMod(int kind, const QString& projectId, const QString& inst,
                     const QString& ver, const QString& loader,
                     const QString& subDir);
+    void addOffline(const QString& name);
+    void skinLogin(const QString& server, const QString& user, const QString& pass);
+    void msLogin(const QString& clientId);
 
 signals:
     void manifestReady();
     void searchReady();
     void versionReady();
     void modReady();
+    void offlineReady();
+    void skinReady();
+    void msCodeReady(const QString& uri, const QString& code);
+    void msReady();
     void progress(int pct, const QString& note);
 
 private:
@@ -93,20 +105,32 @@ private slots:
     void onSaveSettings();
     void onBrowseJava();
     void onMirrorChanged(int idx);
+    void refreshAccounts();
+    void onNewOffline();
+    void onSkinLogin();
+    void onSetDefaultAccount();
+    void onDeleteAccount();
+    void onMsLogin();
 
     // 后台线程完成回调
     void onManifestReady();
     void onSearchReady();
     void onVersionReady();
     void onModReady();
+    void onOfflineReady();
+    void onSkinReady();
+    void onMsCodeReady(const QString& uri, const QString& code);
+    void onMsReady();
 
 private:
     void buildUi();
     void buildInstancesPage();
     void buildDownloadPage();
     void buildSettingsPage();
+    void buildAccountPage();
     void refreshInstanceCombo();
     QString instanceText(const rb::Instance& inst) const;
+    QString selectedAccountId() const;
     QString loaderIdAt(int idx) const;   // 模组搜索用的 Modrinth 加载器 id
     void applyTheme(const QString& theme);
 
@@ -136,6 +160,16 @@ private:
     QPushButton* btnInstall_  = nullptr;
     QProgressBar* progress_   = nullptr;
     QLabel*      dlStatus_    = nullptr;
+
+    // 账号页
+    QListWidget* accountList_ = nullptr;
+    QPushButton* btnOff_      = nullptr;
+    QPushButton* btnSkin_      = nullptr;
+    QPushButton* btnDefault_   = nullptr;
+    QPushButton* btnDel_       = nullptr;
+    QPushButton* btnMs_       = nullptr;
+    QLabel*      accStatus_    = nullptr;
+    bool         msBusy_       = false;
 
     // 设置页
     QLineEdit* javaEdit_   = nullptr;

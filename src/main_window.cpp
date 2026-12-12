@@ -2,8 +2,10 @@
 #include "main_window.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -18,6 +20,7 @@
 #include <QPushButton>
 #include <QStatusBar>
 #include <QThread>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -202,6 +205,70 @@ void Worker::installMod(int kind, const QString& projectId,
     emit modReady();
 }
 
+void Worker::addOffline(const QString& name) {
+    rb::Account acc;
+    std::wstring err;
+    bool ok = rb::MakeOfflineAccount(name.toStdWString(), acc, err);
+    if (ok) {
+        acc.id = rb::NewAccountId();
+        ok = rb::AddAccount(acc, err);
+    }
+    std::lock_guard<std::mutex> lk(st_->mtx);
+    st_->ok = ok;
+    st_->err = err;
+    st_->acc = acc;
+    emit offlineReady();
+}
+
+void Worker::skinLogin(const QString& server, const QString& user, const QString& pass) {
+    rb::AuthResult r = rb::AuthlibLogin(server.toStdWString(),
+                                        user.toStdWString(), pass.toStdWString());
+    rb::Account acc = r.account;
+    std::wstring err = r.errorMsg;
+    std::wstring note;
+    bool ok = r.ok;
+
+    if (ok) {
+        acc.id = rb::NewAccountId();
+        acc.type = rb::AccountType::Authlib;
+        acc.authserver = server.toStdWString();
+        std::wstring site;
+        if (rb::AuthlibFetchServerName(server.toStdWString(), site) && !site.empty())
+            note = site;
+        acc.note = note;
+        std::wstring addErr;
+        ok = rb::AddAccount(acc, addErr);
+        if (!ok) err = addErr;
+    }
+
+    std::lock_guard<std::mutex> lk(st_->mtx);
+    st_->ok = ok;
+    st_->err = err;
+    st_->acc = acc;
+    st_->note = note;
+    emit skinReady();
+}
+
+void Worker::msLogin(const QString& clientId) {
+    rb::Account acc;
+    std::wstring err;
+    auto onCode = [this](const rb::MsDeviceCode& dc) {
+        emit msCodeReady(toQ(dc.verificationUri), toQ(dc.userCode));
+    };
+    bool ok = rb::MicrosoftLogin(clientId.toStdWString(), onCode, nullptr, acc, err);
+    if (ok) {
+        acc.id = rb::NewAccountId();
+        std::wstring addErr;
+        ok = rb::AddAccount(acc, addErr);
+        if (!ok) err = addErr;
+    }
+    std::lock_guard<std::mutex> lk(st_->mtx);
+    st_->ok = ok;
+    st_->err = err;
+    st_->acc = acc;
+    emit msReady();
+}
+
 // ============================================================
 // MainWindow
 // ============================================================
@@ -220,6 +287,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(worker_, &Worker::searchReady, this, &MainWindow::onSearchReady);
     connect(worker_, &Worker::versionReady, this, &MainWindow::onVersionReady);
     connect(worker_, &Worker::modReady, this, &MainWindow::onModReady);
+    connect(worker_, &Worker::offlineReady, this, &MainWindow::onOfflineReady);
+    connect(worker_, &Worker::skinReady, this, &MainWindow::onSkinReady);
+    connect(worker_, &Worker::msCodeReady, this, &MainWindow::onMsCodeReady);
+    connect(worker_, &Worker::msReady, this, &MainWindow::onMsReady);
     connect(worker_, &Worker::progress, this, [this](int p, const QString& n) {
         if (progress_) progress_->setValue(p);
         if (dlStatus_) dlStatus_->setText(n);
@@ -229,6 +300,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     buildUi();
     refreshInstances();
     refreshInstanceCombo();
+    refreshAccounts();
     applyTheme(toQ(cfg_->theme));
 
     setWindowTitle(QStringLiteral("RockBox Launcher · 岩匣启动器"));
@@ -245,6 +317,7 @@ void MainWindow::buildUi() {
 
     buildInstancesPage();
     buildDownloadPage();
+    buildAccountPage();
     buildSettingsPage();
 
     statusBar()->showMessage(QStringLiteral("RockBox 已就绪"));
@@ -346,6 +419,39 @@ void MainWindow::buildDownloadPage() {
             this, &MainWindow::onMirrorChanged);
     connect(btnSearch_, &QPushButton::clicked, this, &MainWindow::onSearch);
     connect(btnInstall_, &QPushButton::clicked, this, &MainWindow::onInstall);
+}
+
+void MainWindow::buildAccountPage() {
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+
+    accountList_ = new QListWidget(this);
+    layout->addWidget(accountList_);
+
+    auto* bar = new QHBoxLayout();
+    btnOff_    = new QPushButton(QStringLiteral("新建离线账号"), this);
+    btnSkin_   = new QPushButton(QStringLiteral("登录皮肤站"), this);
+    btnDefault_= new QPushButton(QStringLiteral("设为默认"), this);
+    btnDel_    = new QPushButton(QStringLiteral("删除账号"), this);
+    btnMs_     = new QPushButton(QStringLiteral("微软登录"), this);
+    bar->addWidget(btnOff_);
+    bar->addWidget(btnSkin_);
+    bar->addWidget(btnDefault_);
+    bar->addWidget(btnDel_);
+    bar->addStretch();
+    bar->addWidget(btnMs_);
+    layout->addLayout(bar);
+
+    accStatus_ = new QLabel(QStringLiteral("就绪"), this);
+    layout->addWidget(accStatus_);
+
+    tabs_->addTab(page, QStringLiteral("账号"));
+
+    connect(btnOff_, &QPushButton::clicked, this, &MainWindow::onNewOffline);
+    connect(btnSkin_, &QPushButton::clicked, this, &MainWindow::onSkinLogin);
+    connect(btnDefault_, &QPushButton::clicked, this, &MainWindow::onSetDefaultAccount);
+    connect(btnDel_, &QPushButton::clicked, this, &MainWindow::onDeleteAccount);
+    connect(btnMs_, &QPushButton::clicked, this, &MainWindow::onMsLogin);
 }
 
 void MainWindow::buildSettingsPage() {
@@ -783,6 +889,175 @@ void MainWindow::onSaveSettings() {
 
     QMessageBox::information(this, QStringLiteral("RockBox"),
         QStringLiteral("设置已保存到：\n") + toQ(rb::Join(rb::DataDir(), L"config.ini")));
+}
+
+// ---------------- 账号页 ----------------
+
+void MainWindow::refreshAccounts() {
+    std::vector<rb::Account> list = rb::LoadAccounts();
+    std::wstring defId = rb::DefaultAccountId();
+    accountList_->clear();
+    for (const rb::Account& a : list) {
+        QString line = toQ(a.name) + QStringLiteral(" · ") + toQ(rb::AccountTypeText(a.type));
+        if (!a.authserver.empty()) line += QStringLiteral(" · ") + toQ(a.authserver);
+        if (a.id == defId) line += QStringLiteral(" · ") + QStringLiteral("默认");
+        auto* it = new QListWidgetItem(line, accountList_);
+        it->setData(Qt::UserRole, toQ(a.id));
+    }
+    accStatus_->setText(list.empty()
+        ? QStringLiteral("还没有账号，先建一个离线账号就能进游戏")
+        : QStringLiteral("共 %1 个账号；启动时使用默认账号（标「默认」的那个）").arg(list.size()));
+}
+
+QString MainWindow::selectedAccountId() const {
+    QListWidgetItem* it = accountList_->currentItem();
+    return it ? it->data(Qt::UserRole).toString() : QString();
+}
+
+void MainWindow::onNewOffline() {
+    bool ok = false;
+    QString name = QInputDialog::getText(this, QStringLiteral("新建离线账号"),
+        QStringLiteral("玩家名（1-16 个字符，建议英文、数字、下划线）："),
+        QLineEdit::Normal, QStringLiteral("Steve"), &ok);
+    if (!ok || name.trimmed().isEmpty()) return;
+    QMetaObject::invokeMethod(worker_, "addOffline", Qt::QueuedConnection,
+                              Q_ARG(QString, name.trimmed()));
+    accStatus_->setText(QStringLiteral("正在创建离线账号…"));
+}
+
+void MainWindow::onSkinLogin() {
+    bool ok = false;
+    QString server = QInputDialog::getText(this, QStringLiteral("第三方皮肤站"),
+        QStringLiteral("皮肤站 API 地址（LittleSkin 就是下面这个，回车即可）："),
+        QLineEdit::Normal, toQ(rb::LittleSkinApiRoot()), &ok);
+    if (!ok) return;
+    server = server.trimmed().isEmpty() ? toQ(rb::LittleSkinApiRoot()) : server.trimmed();
+
+    QString user = QInputDialog::getText(this, QStringLiteral("登录"),
+        QStringLiteral("用户名 / 邮箱："), QLineEdit::Normal, QString(), &ok);
+    if (!ok) return;
+    QString pass = QInputDialog::getText(this, QStringLiteral("登录"),
+        QStringLiteral("密码："), QLineEdit::Normal, QString(), &ok);
+    if (!ok) return;
+
+    QMetaObject::invokeMethod(worker_, "skinLogin", Qt::QueuedConnection,
+        Q_ARG(QString, server), Q_ARG(QString, user.trimmed()), Q_ARG(QString, pass));
+    accStatus_->setText(QStringLiteral("正在向皮肤站登录…"));
+}
+
+void MainWindow::onSetDefaultAccount() {
+    QString id = selectedAccountId();
+    if (id.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("RockBox"),
+                                 QStringLiteral("请先在列表里选中一个账号。"));
+        return;
+    }
+    std::wstring err;
+    if (!rb::SetDefaultAccountId(id.toStdWString(), err)) {
+        QMessageBox::warning(this, QStringLiteral("RockBox"), toQ(err));
+        return;
+    }
+    refreshAccounts();
+}
+
+void MainWindow::onDeleteAccount() {
+    QString id = selectedAccountId();
+    if (id.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("RockBox"),
+                                 QStringLiteral("请先在列表里选中一个账号。"));
+        return;
+    }
+    QListWidgetItem* it = accountList_->currentItem();
+    QString name = it ? it->text().section(QStringLiteral(" · "), 0, 0) : QString();
+    auto ans = QMessageBox::question(this, QStringLiteral("删除账号"),
+        QStringLiteral("确定删除账号【") + name + QStringLiteral("】吗？\n\n只删本地记录，不会注销皮肤站上的账号。"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (ans != QMessageBox::Yes) return;
+
+    std::wstring err;
+    if (!rb::RemoveAccount(id.toStdWString(), err)) {
+        QMessageBox::warning(this, QStringLiteral("RockBox"), toQ(err));
+        return;
+    }
+    refreshAccounts();
+}
+
+void MainWindow::onMsLogin() {
+    if (msBusy_) {
+        QMessageBox::information(this, QStringLiteral("RockBox"),
+                                 QStringLiteral("微软登录已经在进行中，稍等一下。"));
+        return;
+    }
+    QString clientId = msClientEdit_->text().trimmed();
+    if (clientId.isEmpty()) clientId = toQ(cfg_->msClientId);
+    if (clientId.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("RockBox"),
+            QStringLiteral("还没有填微软登录的 client ID。\n\n可先到「设置」页填入；没有的话用离线账号或皮肤站登录也能正常玩。"));
+        tabs_->setCurrentIndex(3);
+        return;
+    }
+    msBusy_ = true;
+    accStatus_->setText(QStringLiteral("正在申请微软登录代码…"));
+    QMetaObject::invokeMethod(worker_, "msLogin", Qt::QueuedConnection,
+                              Q_ARG(QString, clientId));
+}
+
+void MainWindow::onOfflineReady() {
+    std::lock_guard<std::mutex> lk(state_.mtx);
+    if (!state_.ok) {
+        accStatus_->setText(QStringLiteral("创建失败"));
+        QMessageBox::warning(this, QStringLiteral("RockBox"),
+                             QStringLiteral("创建离线账号失败：") + toQ(state_.err));
+        return;
+    }
+    rb::Account acc = state_.acc;
+    refreshAccounts();
+    accStatus_->setText(QStringLiteral("离线账号已创建：") + toQ(acc.name));
+    QMessageBox::information(this, QStringLiteral("RockBox"),
+        QStringLiteral("离线账号已创建：\n") + toQ(acc.name) +
+        QStringLiteral("\nUUID：") + toQ(acc.uuid) +
+        QStringLiteral("\n\n离线 UUID 和单机/离线服务器用的算法一致，联机能对上号。"));
+}
+
+void MainWindow::onSkinReady() {
+    std::lock_guard<std::mutex> lk(state_.mtx);
+    if (!state_.ok) {
+        accStatus_->setText(QStringLiteral("登录失败"));
+        QMessageBox::warning(this, QStringLiteral("RockBox"),
+                             QStringLiteral("登录失败：\n") + toQ(state_.err));
+        return;
+    }
+    rb::Account acc = state_.acc;
+    refreshAccounts();
+    accStatus_->setText(QStringLiteral("登录成功：") + toQ(acc.name));
+    QMessageBox::information(this, QStringLiteral("RockBox"),
+        QStringLiteral("登录成功：") + toQ(acc.name) + QStringLiteral("\nUUID：") + toQ(acc.uuid) +
+        QStringLiteral("\n皮肤站：") + toQ(state_.note) +
+        QStringLiteral("\n\n启动时会自动加 authlib-injector，皮肤和披风会生效。"));
+}
+
+void MainWindow::onMsCodeReady(const QString& uri, const QString& code) {
+    accStatus_->setText(QStringLiteral("等待微软授权：打开 ") + uri +
+                        QStringLiteral(" → 输入代码 ") + code);
+    QApplication::clipboard()->setText(code);
+    QDesktopServices::openUrl(QUrl(uri));
+}
+
+void MainWindow::onMsReady() {
+    msBusy_ = false;
+    std::lock_guard<std::mutex> lk(state_.mtx);
+    if (!state_.ok) {
+        accStatus_->setText(QStringLiteral("微软登录失败，可以再点一次「微软登录」"));
+        QMessageBox::warning(this, QStringLiteral("RockBox"),
+                             QStringLiteral("微软登录失败：\n") + toQ(state_.err));
+        return;
+    }
+    rb::Account acc = state_.acc;
+    refreshAccounts();
+    QMessageBox::information(this, QStringLiteral("RockBox"),
+        QStringLiteral("微软账号登录成功：") + toQ(acc.name) +
+        QStringLiteral("\nUUID：") + toQ(acc.uuid) +
+        QStringLiteral("\n\n启动时会用正版身份（官方皮肤）；令牌已保存，下次启动自动续期。"));
 }
 
 void MainWindow::applyTheme(const QString& theme) {
