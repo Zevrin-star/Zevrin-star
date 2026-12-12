@@ -1,0 +1,7 @@
+#include <windows.h>
+
+// 程序图标（16/24/32/48/64/128/256 多尺寸）
+1 ICON "rockbox.ico"
+
+// 把 manifest 编进 exe：启用 comctl32 v6 视觉主题 + 高 DPI + 免管理员
+1 RT_MANIFEST "app.manifest"

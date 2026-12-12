@@ -1,0 +1,751 @@
+#include "mc_install.h"
+#include "core.h"
+
+#include <wincrypt.h>
+#include <shellapi.h>
+#include <cstdio>
+
+namespace rb {
+
+// ============================================================
+// 路径
+// ============================================================
+std::wstring VersionDirPath(const std::wstring& id) { return Join(VersionsDir(), id); }
+std::wstring LibrariesDir() { return Join(DataDir(), L"libraries"); }
+std::wstring AssetsDir()   { return Join(DataDir(), L"assets"); }
+std::wstring NativesDir(const std::wstring& id) { return Join(VersionDirPath(id), L"natives"); }
+
+static std::wstring VersionJsonPath(const std::wstring& id) {
+    return Join(VersionDirPath(id), id + L".json");
+}
+
+// ============================================================
+// 镜像改写
+// ============================================================
+static std::wstring g_mirrorBase;   // 空 = 官方地址，不改写
+
+void SetMirrorBase(const std::wstring& base) { g_mirrorBase = base; }
+std::wstring GetMirrorBase() { return g_mirrorBase; }
+
+std::wstring MirrorUrl(const std::wstring& url) {
+    if (g_mirrorBase.empty()) return url;   // 官方源：原样使用
+
+    struct Pair { const wchar_t* from; const wchar_t* suffix; };
+    static const Pair kMap[] = {
+        {L"https://libraries.minecraft.net",          L"/maven"},
+        {L"https://piston-meta.mojang.com",           L""},
+        {L"https://piston-data.mojang.com",           L""},
+        {L"https://launchermeta.mojang.com",          L""},
+        {L"https://launcher.mojang.com",              L""},
+        {L"https://resources.download.minecraft.net", L"/assets"},
+    };
+    std::wstring out = url;
+    for (const Pair& p : kMap) {
+        size_t at = out.find(p.from);
+        if (at != std::wstring::npos)
+            out.replace(at, wcslen(p.from), g_mirrorBase + p.suffix);
+    }
+    return out;
+}
+
+// ============================================================
+// SHA1
+// ============================================================
+bool Sha1FileHex(const std::wstring& path, std::string& hex) {
+    hex.clear();
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+
+    HCRYPTPROV prov = 0;
+    if (!CryptAcquireContextW(&prov, nullptr, nullptr, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) {
+        CloseHandle(f);
+        return false;
+    }
+    HCRYPTHASH hash = 0;
+    bool ok = false;
+    if (CryptCreateHash(prov, CALG_SHA1, 0, 0, &hash)) {
+        BYTE buf[65536];
+        DWORD read = 0;
+        bool hashed = true;
+        while (ReadFile(f, buf, sizeof(buf), &read, nullptr) && read > 0) {
+            if (!CryptHashData(hash, buf, read, 0)) { hashed = false; break; }
+        }
+        if (hashed) {
+            BYTE digest[20];
+            DWORD len = 20;
+            if (CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0)) {
+                char t[8];
+                for (int i = 0; i < 20; ++i) {
+                    std::snprintf(t, sizeof(t), "%02x", digest[i]);
+                    hex += t;
+                }
+                ok = true;
+            }
+        }
+        CryptDestroyHash(hash);
+    }
+    CryptReleaseContext(prov, 0);
+    CloseHandle(f);
+    return ok;
+}
+
+static bool IEqualsAscii(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
+// 把解压出来的文件全部摊平到根目录：jar 里的 dll 通常在 windows/x64/ 这类子目录下，
+// 而 JVM 的 java.library.path 只会扫一层，埋在子目录里就加载不到
+static void FlattenDir(const std::wstring& root, const std::wstring& dir) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    std::vector<std::wstring> subdirs;
+    std::vector<std::wstring> files;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (fd.cFileName[0] != L'.') subdirs.push_back(dir + L"\\" + fd.cFileName);
+        } else {
+            files.push_back(dir + L"\\" + fd.cFileName);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+
+    for (const std::wstring& f : files) {
+        std::wstring dst = root + L"\\" + FileNameOf(f);
+        if (_wcsicmp(f.c_str(), dst.c_str()) == 0) continue;
+        MoveFileExW(f.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    for (const std::wstring& d : subdirs) {
+        FlattenDir(root, d);
+        RemoveDirectoryW(d.c_str());
+    }
+}
+
+// ============================================================
+// 资源对象并发下载（4039 个对象串行要半小时，开 8 条线程压到几分钟）
+// ============================================================
+struct AssetJob {
+    std::wstring prefix;
+    std::wstring hash;
+    std::wstring dest;
+};
+
+struct AssetPool {
+    const std::vector<AssetJob>* jobs;
+    bool useMirror;
+    LONG next;
+    LONG okCount;
+    LONG badCount;
+    AssetPool() : jobs(nullptr), useMirror(false), next(-1), okCount(0), badCount(0) {}
+};
+
+static DWORD WINAPI AssetWorkerProc(LPVOID param) {
+    AssetPool* p = (AssetPool*)param;
+    const LONG n = (LONG)p->jobs->size();
+    while (true) {
+        LONG i = InterlockedIncrement(&p->next);
+        if (i >= n) break;
+        const AssetJob& job = (*p->jobs)[(size_t)i];
+        std::wstring url = L"https://resources.download.minecraft.net/" + job.prefix +
+                           L"/" + job.hash;
+        if (p->useMirror) url = MirrorUrl(url);
+        std::wstring e;
+        if (HttpDownload(url, job.dest, nullptr, e)) InterlockedIncrement(&p->okCount);
+        else InterlockedIncrement(&p->badCount);
+    }
+    return 0;
+}
+
+// ============================================================
+// 解压（用 Windows 10 起自带的 tar.exe，bsdtar 能直接吃 zip）
+// ============================================================
+bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
+                const std::vector<std::wstring>& excludes, std::wstring& err) {
+    err.clear();
+    if (!EnsureDir(destDir)) { err = L"无法创建解压目录：" + destDir; return false; }
+
+    // 优先用 Win10+ 自带的 tar.exe（bsdtar 直接吃 zip）
+    std::wstring cmd;
+    wchar_t toolPath[MAX_PATH] = {0};
+    if (SearchPathW(nullptr, L"tar.exe", nullptr, MAX_PATH, toolPath, nullptr)) {
+        cmd = L"\"" + std::wstring(toolPath) + L"\" -xf \"" + zip + L"\" -C \"" +
+              destDir + L"\"";
+    } else if (SearchPathW(nullptr, L"powershell.exe", nullptr, MAX_PATH, toolPath, nullptr)) {
+        // 老系统（Win7/8）退到 PowerShell，Win7 需要 .NET 4.5+ 才有 Expand-Archive
+        cmd = L"\"" + std::wstring(toolPath) + L"\" -NoProfile -NonInteractive -Command "
+              L"\"Expand-Archive -LiteralPath '" + zip + L"' -DestinationPath '" + destDir +
+              L"' -Force\"";
+    } else {
+        err = L"系统里既没有 tar.exe 也没有 powershell.exe，无法解压 natives";
+        return false;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi)) {
+        err = L"调用 tar 解压失败（错误码 " + std::to_wstring(GetLastError()) + L"）";
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (code != 0) {
+        wchar_t b[128];
+        swprintf_s(b, L"解压失败（tar 退出码 %lu）", code);
+        err = b;
+        return false;
+    }
+
+    // 按排除前缀删掉不需要的东西（比如 META-INF）
+    for (const std::wstring& ex : excludes) {
+        std::wstring prefix = ex;
+        if (!prefix.empty() && (prefix.back() == L'/' || prefix.back() == L'\\'))
+            prefix.pop_back();
+        std::wstring target = Join(destDir, prefix);
+        if (DirExists(target)) {
+            std::wstring d = L"\"" + target + L"\"";
+            // 交给系统删目录
+            SHFILEOPSTRUCTW op{};
+            op.wFunc = FO_DELETE;
+            op.pFrom = d.c_str();
+            op.fFlags = FOF_NO_UI | FOF_NOCONFIRMATION | FOF_SILENT;
+            SHFileOperationW(&op);
+        }
+    }
+    return true;
+}
+
+// ============================================================
+// 规则 / 解析
+// ============================================================
+static bool RuleMatches(const json::Value& rule) {
+    const json::Value* os = rule.Get("os");
+    if (os) {
+        std::wstring name = os->GetW("name");
+        if (!name.empty() && name != L"windows") return false;
+        std::wstring arch = os->GetW("arch");
+        // 启动器只做 64 位 Windows
+        if (!arch.empty() && arch != L"x86_64" && arch != L"amd64") return false;
+    }
+    const json::Value* feats = rule.Get("features");
+    if (feats && feats->IsObject()) {
+        // 任何被要求"开启"的特性我们都不提供（demo / quickPlay / custom resolution），
+        // 所以这种规则一律不匹配
+        for (const auto& kv : feats->obj) {
+            if (kv.second.IsBool() && kv.second.b) return false;
+        }
+    }
+    return true;
+}
+
+static bool RulesAllow(const json::Value* rules) {
+    if (!rules || !rules->IsArray() || rules->arr.empty()) return true;
+    bool allow = false;   // Mojang 的语义：有 rules 时默认拒绝
+    for (const json::Value& r : rules->arr) {
+        std::wstring action = r.GetW("action");
+        if (!RuleMatches(r)) continue;
+        allow = (action == L"allow");
+    }
+    return allow;
+}
+
+// group:artifact:version[:classifier] → 相对 libraries 的路径
+std::wstring MavenPath(const std::wstring& name) {
+    std::vector<std::wstring> parts;
+    std::wstring cur;
+    for (wchar_t c : name) {
+        if (c == L':') { parts.push_back(cur); cur.clear(); }
+        else cur.push_back(c);
+    }
+    parts.push_back(cur);
+    if (parts.size() < 3) return L"";
+
+    std::wstring group = parts[0];
+    std::wstring artifact = parts[1];
+    std::wstring version = parts[2];
+    std::wstring classifier = parts.size() >= 4 ? parts[3] : L"";
+
+    for (wchar_t& c : group) if (c == L'.') c = L'\\';
+
+    std::wstring file = artifact + L"-" + version;
+    if (!classifier.empty()) file += L"-" + classifier;
+    file += L".jar";
+
+    return group + L"\\" + artifact + L"\\" + version + L"\\" + file;
+}
+
+static unsigned long long GetFileSize(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    LARGE_INTEGER li{};
+    li.LowPart = fad.nFileSizeLow;
+    li.HighPart = (LONG)fad.nFileSizeHigh;
+    return (unsigned long long)li.QuadPart;
+}
+
+static bool ParseOneLibrary(const json::Value& v, std::vector<LibraryFile>& out) {
+    std::wstring name = v.GetW("name");
+    if (name.empty()) return true;
+
+    const json::Value* dl = v.Get("downloads");
+
+    // maven 坐标 group:artifact:version[:classifier][@ext]
+    std::vector<std::wstring> parts;
+    {
+        std::wstring n = name;
+        size_t at = n.find(L'@');
+        if (at != std::wstring::npos) n = n.substr(0, at);
+        size_t p = 0;
+        while (true) {
+            size_t q = n.find(L':', p);
+            if (q == std::wstring::npos) { parts.push_back(n.substr(p)); break; }
+            parts.push_back(n.substr(p, q - p));
+            p = q + 1;
+        }
+    }
+    // 1.19 以后 natives 不再走老式 "natives"+"classifiers"，
+    // 而是直接列成 org.lwjgl:lwjgl:3.3.3:natives-windows 这样的普通库项
+    // 只认 64 位 Windows 的原生库；natives-windows-arm64 / -x86 / macos / linux 一律跳过，
+    // 否则会把错架构的 dll 混进同一个 natives 目录，JVM 加载时直接崩
+    bool nativeCls = (parts.size() >= 4 && parts[3] == L"natives-windows");
+    // 其他平台的 natives 包：既不解压也不放进 classpath（下了白占地方）
+    bool otherNativePack = (parts.size() >= 4 && parts[3].compare(0, 8, L"natives-") == 0);
+    if (otherNativePack && !nativeCls) return true;
+
+    LibraryFile art;
+    art.name = name;
+    const json::Value* a = dl ? dl->Get("artifact") : nullptr;
+    if (a) {
+        art.url  = a->GetW("url");
+        art.sha1 = a->GetW("sha1");
+        art.size = (unsigned long long)a->GetNum("size", 0);
+        art.path = a->GetW("path");
+    }
+    if (art.path.empty()) art.path = MavenPath(name);
+
+    if (nativeCls) {
+        if (!art.url.empty()) {
+            art.native = true;                 // 解压 dll，不进 classpath
+            art.excludes.push_back(L"META-INF");
+            const json::Value* ex = v.Get("extract");
+            const json::Value* list = ex ? ex->Get("exclude") : nullptr;
+            if (list && list->IsArray())
+                for (const json::Value& e : list->arr) art.excludes.push_back(e.WStr());
+            out.push_back(art);
+        }
+        return true;
+    }
+
+    if (!art.path.empty() && !art.url.empty()) out.push_back(art);
+    else if (!art.path.empty() && a == nullptr) {
+        // 少数老版本库没有 downloads 段，按 maven 规则自己拼地址
+        LibraryFile lf;
+        lf.name = name;
+        lf.path = MavenPath(name);
+        out.push_back(lf);   // url 留空：启动时如果文件不存在会提示
+    }
+
+    // ---- 老式 natives jar（1.12 及之前：natives.windows + classifiers）----
+    const json::Value* natives = v.Get("natives");
+    const json::Value* classifiers = dl ? dl->Get("classifiers") : nullptr;
+    if (natives && classifiers) {
+        std::wstring key = natives->GetW("windows");
+        size_t p = key.find(L"${arch}");
+        if (p != std::wstring::npos) key.replace(p, 7, L"64");
+
+        const json::Value* c = classifiers->Get(WideToUtf8(key));
+        if (c) {
+            LibraryFile nat;
+            nat.name = name;
+            nat.native = true;
+            nat.path  = c->GetW("path");
+            nat.url   = c->GetW("url");
+            nat.sha1  = c->GetW("sha1");
+            nat.size  = (unsigned long long)c->GetNum("size", 0);
+            nat.excludes.push_back(L"META-INF");
+            const json::Value* ex = v.Get("extract");
+            const json::Value* list = ex ? ex->Get("exclude") : nullptr;
+            if (list && list->IsArray())
+                for (const json::Value& e : list->arr) nat.excludes.push_back(e.WStr());
+            out.push_back(nat);
+        }
+    }
+    return true;
+}
+
+static bool ParseVersionJson(const json::Value& root, VersionMeta& m, std::wstring& err) {
+    err.clear();
+    m.id = root.GetW("id");
+    m.type = root.GetW("type");
+    m.mainClass = root.GetW("mainClass");
+    m.inheritsFrom = root.GetW("inheritsFrom");
+
+    const json::Value* ai = root.Get("assetIndex");
+    if (ai) {
+        m.assetIndex = ai->GetW("id");
+        m.assetIndexUrl = ai->GetW("url");
+    }
+    m.assetsLegacy = root.GetW("assets");
+
+    const json::Value* dl = root.Get("downloads");
+    const json::Value* client = dl ? dl->Get("client") : nullptr;
+    if (client) {
+        m.clientUrl  = client->GetW("url");
+        m.clientSha1 = client->GetW("sha1");
+        m.clientSize = (unsigned long long)client->GetNum("size", 0);
+    }
+
+    const json::Value* jv = root.Get("javaVersion");
+    if (jv) m.javaMajor = (int)jv->GetNum("majorVersion", 8);
+
+    const json::Value* log = root.Get("logging");
+    const json::Value* logClient = log ? log->Get("client") : nullptr;
+    if (logClient) {
+        const json::Value* file = logClient->Get("file");
+        if (file) {
+            m.loggingFileId  = file->GetW("id");
+            m.loggingFileUrl = file->GetW("url");
+        }
+        m.loggingArgument = logClient->GetW("argument");
+    }
+
+    const json::Value* libs = root.Get("libraries");
+    if (libs && libs->IsArray()) {
+        for (const json::Value& lib : libs->arr) {
+            if (!RulesAllow(lib.Get("rules"))) continue;
+            ParseOneLibrary(lib, m.libs);
+        }
+    }
+    return true;
+}
+
+bool LoadVersionMeta(const std::wstring& versionId, VersionMeta& out, std::wstring& err) {
+    err.clear();
+    out = VersionMeta();
+
+    std::string raw;
+    if (!ReadFileUtf8(VersionJsonPath(versionId), raw)) {
+        err = L"找不到版本信息文件：" + VersionJsonPath(versionId) +
+              L"\n请先在「下载中心」安装这个版本。";
+        return false;
+    }
+
+    json::Value root;
+    std::wstring jerr;
+    if (!json::Parse(raw, root, &jerr)) {
+        err = L"版本信息不是合法 JSON：" + jerr;
+        return false;
+    }
+
+    VersionMeta local;
+    if (!ParseVersionJson(root, local, err)) return false;
+    if (local.id.empty()) local.id = versionId;
+
+    out = local;
+    out.argRoots.clear();
+    out.argRoots.push_back(root);   // 自己在前，父版本在后
+
+    if (!local.inheritsFrom.empty()) {
+        VersionMeta parent;
+        if (!LoadVersionMeta(local.inheritsFrom, parent, err)) {
+            err = L"加载父版本 " + local.inheritsFrom + L" 失败：" + err;
+            return false;
+        }
+        // 库：自己的优先，父版本补齐（同名同路径去重）
+        for (const LibraryFile& pl : parent.libs) {
+            bool dup = false;
+            for (const LibraryFile& ml : out.libs)
+                if (ml.path == pl.path) { dup = true; break; }
+            if (!dup) out.libs.push_back(pl);
+        }
+        if (out.mainClass.empty()) out.mainClass = parent.mainClass;
+        if (out.assetIndex.empty()) {
+            out.assetIndex = parent.assetIndex;
+            out.assetIndexUrl = parent.assetIndexUrl;
+            out.assetsLegacy = parent.assetsLegacy;
+        }
+        if (out.clientUrl.empty() && !parent.clientUrl.empty()) {
+            out.clientUrl = parent.clientUrl;
+            out.clientSha1 = parent.clientSha1;
+            out.clientSize = parent.clientSize;
+            // jar 在父版本目录里（父版本也可能是加载器，递归往上找）
+            out.jarVersion = parent.jarVersion.empty() ? local.inheritsFrom : parent.jarVersion;
+        }
+        if (out.javaMajor == 8) out.javaMajor = parent.javaMajor;
+        for (const json::Value& r : parent.argRoots) out.argRoots.push_back(r);
+    }
+    return true;
+}
+
+bool EnsureVersionJson(const std::wstring& versionId, bool useMirror, std::wstring& err) {
+    err.clear();
+    if (FileExists(VersionJsonPath(versionId))) return true;
+    if (!EnsureDir(VersionDirPath(versionId))) {
+        err = L"无法创建版本目录";
+        return false;
+    }
+
+    // BMCLAPI 有全部版本的 json，官方清单里也有，但按 id 直接拿只有镜像站方便
+    std::wstring url = L"https://bmclapi2.bangbang93.com/version/" + versionId + L"/" +
+                       versionId + L".json";
+    (void)useMirror;
+    bool ok = HttpDownload(url, VersionJsonPath(versionId), nullptr, err);
+    if (!ok) err = L"下载版本信息失败：" + err;
+    return ok;
+}
+
+bool IsVersionInstalled(const std::wstring& versionId) {
+    VersionMeta meta;
+    std::wstring err;
+    if (!LoadVersionMeta(versionId, meta, err)) return false;
+
+    std::wstring owner = meta.jarVersion.empty() ? versionId : meta.jarVersion;
+    std::wstring jar = Join(VersionDirPath(owner), owner + L".jar");
+    return FileExists(jar);
+}
+
+// ============================================================
+// 单个文件下载（镜像优先，官方兜底，可校验 sha1）
+// ============================================================
+static bool FetchFile(const std::wstring& url, const std::wstring& dest,
+                      const std::wstring& sha1, bool verify, bool useMirror,
+                      InstallReport& report, std::wstring& err) {
+    err.clear();
+    if (url.empty()) {
+        err = L"缺少下载地址：" + FileNameOf(dest);
+        return false;
+    }
+    if (FileExists(dest)) {
+        if (!verify || sha1.empty()) {
+            ++report.skipped;
+            return true;
+        }
+        std::string actual;
+        if (Sha1FileHex(dest, actual) && IEqualsAscii(actual, WideToUtf8(sha1))) {
+            ++report.skipped;
+            return true;
+        }
+        // 校验不过就删掉重下
+        DeleteFileW(dest.c_str());
+    }
+
+    std::vector<std::wstring> candidates;
+    if (useMirror) {
+        std::wstring m = MirrorUrl(url);
+        if (m != url) candidates.push_back(m);
+    }
+    candidates.push_back(url);
+
+    std::wstring lastErr;
+    for (const std::wstring& u : candidates) {
+        std::wstring e;
+        if (!HttpDownload(u, dest, nullptr, e)) { lastErr = e; continue; }
+        if (verify && !sha1.empty()) {
+            std::string actual;
+            if (!Sha1FileHex(dest, actual) || !IEqualsAscii(actual, WideToUtf8(sha1))) {
+                DeleteFileW(dest.c_str());
+                lastErr = L"sha1 校验失败：" + FileNameOf(dest);
+                continue;
+            }
+        }
+        ++report.downloaded;
+        report.bytes += GetFileSize(dest);
+        return true;
+    }
+    err = lastErr.empty() ? L"下载失败：" + FileNameOf(dest) : lastErr;
+    return false;
+}
+
+// ============================================================
+// 安装
+// ============================================================
+bool InstallVersion(const std::wstring& versionId, const InstallOptions& opt,
+                    const ProgressFn& progress, InstallReport& report, std::wstring& err) {
+    err.clear();
+    report = InstallReport();
+
+    if (!EnsureVersionJson(versionId, opt.useMirror, err)) return false;
+
+    VersionMeta meta;
+    if (!LoadVersionMeta(versionId, meta, err)) return false;
+
+    if (!EnsureDir(VersionDirPath(versionId)) || !EnsureDir(LibrariesDir()) ||
+        !EnsureDir(AssetsDir()) || !EnsureDir(NativesDir(versionId))) {
+        err = L"无法创建数据目录";
+        return false;
+    }
+
+    auto tick = [&](int pct, const std::wstring& note) {
+        if (progress) progress(pct < 0 ? 0 : (pct > 100 ? 100 : pct), note);
+    };
+
+    // ---------- 1. client.jar ----------
+    tick(2, L"准备安装 " + versionId);
+    std::wstring jarPath = Join(VersionDirPath(versionId), versionId + L".jar");
+    if (!meta.clientUrl.empty()) {
+        tick(5, L"下载客户端主文件…");
+        if (!FetchFile(meta.clientUrl, jarPath, meta.clientSha1, opt.verifyHash,
+                       opt.useMirror, report, err)) {
+            err = L"客户端 jar 下载失败：" + err;
+            return false;
+        }
+    }
+
+    // ---------- 2. libraries ----------
+    size_t libCount = meta.libs.size();
+    size_t doneLibs = 0;
+    for (const LibraryFile& lib : meta.libs) {
+        if (lib.native) continue;
+        std::wstring dest = Join(LibrariesDir(), lib.path);
+        std::wstring dir = dest.substr(0, dest.find_last_of(L"\\/"));
+        EnsureDir(dir);
+        if (!FetchFile(lib.url, dest, lib.sha1, opt.verifyHash, opt.useMirror, report, err)) {
+            // 单个库失败不致命（有些老版本的库地址已经 404），记下来继续
+            ++report.failed;
+            continue;
+        }
+        ++doneLibs;
+        tick(5 + (int)(doneLibs * 25 / (libCount ? libCount : 1)), L"库文件 " + lib.name);
+    }
+
+    // ---------- 3. natives ----------
+    size_t nativeCount = 0;
+    for (const LibraryFile& lib : meta.libs) if (lib.native) ++nativeCount;
+    if (nativeCount > 0) {
+        tick(32, L"下载并解压 natives…");
+        for (const LibraryFile& lib : meta.libs) {
+            if (!lib.native) continue;
+            std::wstring jarN = Join(LibrariesDir(), lib.path);
+            EnsureDir(jarN.substr(0, jarN.find_last_of(L"\\/")));
+            if (!FetchFile(lib.url, jarN, lib.sha1, opt.verifyHash, opt.useMirror, report, err)) {
+                ++report.failed;
+                continue;
+            }
+            std::wstring e;
+            std::wstring ndir = NativesDir(versionId);
+            if (!ExtractZip(jarN, ndir, lib.excludes, e)) {
+                err = e;   // natives 解不出来就真的起不来，直接失败
+                return false;
+            }
+            FlattenDir(ndir, ndir);   // dll 全部摊到一层
+        }
+    }
+
+    // ---------- 4. logging 配置（log4j 漏洞修复用的配置文件）----------
+    if (!meta.loggingFileUrl.empty()) {
+        std::wstring cfgDir = Join(AssetsDir(), L"log_configs");
+        EnsureDir(cfgDir);
+        std::wstring dest = Join(cfgDir, meta.loggingFileId.empty() ? L"client.xml" : meta.loggingFileId);
+        FetchFile(meta.loggingFileUrl, dest, L"", false, opt.useMirror, report, err);
+    }
+
+    // ---------- 5. assets ----------
+    if (!opt.skipAssets && !meta.assetIndex.empty()) {
+        std::wstring idxDir = Join(AssetsDir(), L"indexes");
+        EnsureDir(idxDir);
+        std::wstring idxPath = Join(idxDir, meta.assetIndex + L".json");
+        if (!FileExists(idxPath)) {
+            std::wstring idxUrl = meta.assetIndexUrl;   // 版本 json 里带官方地址，镜像会按镜像基址改写
+            std::wstring e;
+            if (!FetchFile(idxUrl, idxPath, L"", false, opt.useMirror, report, e)) {
+                err = L"资源索引下载失败：" + e;
+                return false;
+            }
+        }
+
+        std::string raw;
+        json::Value idx;
+        if (ReadFileUtf8(idxPath, raw) && json::Parse(raw, idx, nullptr)) {
+            const json::Value* objs = idx.Get("objects");
+            if (objs && objs->IsObject()) {
+                size_t total = objs->obj.size();
+                std::vector<AssetJob> jobs;
+                jobs.reserve(total);
+                size_t skipped = 0;
+                for (const auto& kv : objs->obj) {
+                    std::wstring hash = kv.second.GetW("hash");
+                    unsigned long long size = (unsigned long long)kv.second.GetNum("size", 0);
+                    if (hash.size() < 2) continue;
+
+                    std::wstring prefix = hash.substr(0, 2);
+                    std::wstring dest = Join(Join(Join(AssetsDir(), L"objects"), prefix), hash);
+                    if (FileExists(dest) && (size == 0 || GetFileSize(dest) == size)) {
+                        ++skipped;
+                        continue;
+                    }
+                    EnsureDir(Join(Join(AssetsDir(), L"objects"), prefix));
+                    AssetJob j;
+                    j.prefix = prefix;
+                    j.hash = hash;
+                    j.dest = dest;
+                    jobs.push_back(j);
+                }
+                report.skipped += skipped;
+
+                size_t done = skipped;
+                size_t failAssets = 0;
+                AssetPool pool;
+                pool.jobs = &jobs;
+                pool.useMirror = opt.useMirror;
+
+                std::vector<HANDLE> workers;
+                const int wantWorkers = 8;
+                for (int i = 0; i < wantWorkers && (size_t)i < jobs.size(); ++i) {
+                    HANDLE h = CreateThread(nullptr, 0, AssetWorkerProc, &pool, 0, nullptr);
+                    if (h) workers.push_back(h);
+                }
+                if (workers.empty() && !jobs.empty()) {   // 开不出线程就退回串行
+                    AssetWorkerProc(&pool);
+                }
+
+                while (true) {
+                    bool alive = false;
+                    for (HANDLE h : workers)
+                        if (WaitForSingleObject(h, 0) == WAIT_TIMEOUT) { alive = true; break; }
+                    done = skipped + (size_t)pool.okCount + (size_t)pool.badCount;
+                    int pct = 40 + (int)(done * 58 / (total ? total : 1));
+                    wchar_t note[160];
+                    swprintf_s(note, L"资源文件 %zu / %zu", done, total);
+                    tick(pct, note);
+                    if (!alive) break;
+                    Sleep(300);
+                }
+                for (HANDLE h : workers) {
+                    WaitForSingleObject(h, 5000);
+                    CloseHandle(h);
+                }
+
+                report.downloaded += (int)pool.okCount;
+                report.bytes += 0;   // 体积另行统计，避免锁竞争
+                failAssets = (size_t)pool.badCount;
+                if (failAssets > 0) {
+                    report.failed += (int)failAssets;
+                }
+            }
+        }
+    }
+
+    // ---------- 6. 安装标记 ----------
+    std::wstring marker = L"version=" + versionId + L"\r\n" +
+                          L"time=" + std::to_wstring((unsigned long long)GetTickCount()) + L"\r\n";
+    WriteFileUtf8(Join(VersionDirPath(versionId), L".installed"), WideToUtf8(marker));
+
+    tick(100, L"安装完成");
+    return true;
+}
+
+} // namespace rb
