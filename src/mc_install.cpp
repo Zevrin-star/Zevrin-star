@@ -272,14 +272,49 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
 // ============================================================
 // 规则 / 解析
 // ============================================================
+static const std::wstring& CurrentOs() {
+#ifdef _WIN32
+    static const std::wstring os = L"windows";
+#else
+    static const std::wstring os = L"linux";
+#endif
+    return os;
+}
+
+static const std::wstring& CurrentArch() {
+#if defined(__x86_64__) || defined(_M_X64)
+    static const std::wstring a = L"x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    static const std::wstring a = L"aarch64";
+#else
+    static const std::wstring a = L"x86";
+#endif
+    return a;
+}
+
+// 当前平台对应的原生库 classifier：Windows 用 natives-windows，Linux 用 natives-linux
+static const std::wstring& NativeClassifier() {
+    static const std::wstring cls = CurrentOs() == L"windows" ? L"natives-windows"
+                                                              : L"natives-linux";
+    return cls;
+}
+
+static bool ArchMatch(const std::wstring& ruleArch) {
+    if (ruleArch.empty()) return true;
+    const std::wstring& cur = CurrentArch();
+    if (ruleArch == cur) return true;
+    // 兼容 64 位别名：amd64 <-> x86_64
+    if ((ruleArch == L"amd64" || ruleArch == L"x86_64") &&
+        (cur == L"amd64" || cur == L"x86_64")) return true;
+    return false;
+}
+
 static bool RuleMatches(const json::Value& rule) {
     const json::Value* os = rule.Get("os");
     if (os) {
         std::wstring name = os->GetW("name");
-        if (!name.empty() && name != L"windows") return false;
-        std::wstring arch = os->GetW("arch");
-        // 启动器只做 64 位 Windows
-        if (!arch.empty() && arch != L"x86_64" && arch != L"amd64") return false;
+        if (!name.empty() && name != CurrentOs()) return false;
+        if (!ArchMatch(os->GetW("arch"))) return false;
     }
     const json::Value* feats = rule.Get("features");
     if (feats && feats->IsObject()) {
@@ -360,10 +395,10 @@ static bool ParseOneLibrary(const json::Value& v, std::vector<LibraryFile>& out)
         }
     }
     // 1.19 以后 natives 不再走老式 "natives"+"classifiers"，
-    // 而是直接列成 org.lwjgl:lwjgl:3.3.3:natives-windows 这样的普通库项
-    // 只认 64 位 Windows 的原生库；natives-windows-arm64 / -x86 / macos / linux 一律跳过，
-    // 否则会把错架构的 dll 混进同一个 natives 目录，JVM 加载时直接崩
-    bool nativeCls = (parts.size() >= 4 && parts[3] == L"natives-windows");
+    // 而是直接列成 org.lwjgl:lwjgl:3.3.3:natives-<os> 这样的普通库项
+    // 只认当前平台的原生库；其他平台（windows-arm64 / x86 / macos / 另一 OS）
+    // 一律跳过，否则会把错架构的原生文件混进同一个 natives 目录，JVM 加载时直接崩
+    bool nativeCls = (parts.size() >= 4 && parts[3] == NativeClassifier());
     // 其他平台的 natives 包：既不解压也不放进 classpath（下了白占地方）
     bool otherNativePack = (parts.size() >= 4 && parts[3].compare(0, 8, L"natives-") == 0);
     if (otherNativePack && !nativeCls) return true;
@@ -405,9 +440,9 @@ static bool ParseOneLibrary(const json::Value& v, std::vector<LibraryFile>& out)
     const json::Value* natives = v.Get("natives");
     const json::Value* classifiers = dl ? dl->Get("classifiers") : nullptr;
     if (natives && classifiers) {
-        std::wstring key = natives->GetW("windows");
+        std::wstring key = natives->GetW(WideToUtf8(CurrentOs()));
         size_t p = key.find(L"${arch}");
-        if (p != std::wstring::npos) key.replace(p, 7, L"64");
+        if (p != std::wstring::npos) key.replace(p, 7, CurrentArch() == L"x86" ? L"32" : L"64");
 
         const json::Value* c = classifiers->Get(WideToUtf8(key));
         if (c) {
