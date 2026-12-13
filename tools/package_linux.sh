@@ -66,7 +66,7 @@ Architecture: ${ARCH}
 Depends: libqt6widgets6, libqt6gui6, libqt6core6, libqt6dbus6, libcurl4, libssl3
 Maintainer: Zevrin-star <354517250+Zevrin-star@users.noreply.github.com>
 Description: RockBox Launcher 岩匣启动器
- 支持原版与 Fabric 的 Minecraft 启动器（Linux 版，Qt6 Widgets 界面）。
+ Minecraft 启动器（Linux 版，Qt6 Widgets 界面），支持原版与 Fabric / Forge / NeoForge / Quilt 加载器。
  运行游戏时需自行安装 Java 21（启动器不打包 JRE）。
 EOF
 
