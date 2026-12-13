@@ -234,6 +234,15 @@ bool HttpDownload(const std::wstring& url, const std::wstring& dest,
         curl_easy_cleanup(h);
         return false;
     }
+    // 状态码必须是 200 / 206；404/403/500 等错误页不能落盘成文件
+    if (status != 200 && status != 206) {
+        std::error_code ec;
+        fs::remove(WideToUtf8(part), ec);
+        err = L"HTTP " + std::to_wstring(status) + L" 下载失败";
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(h);
+        return false;
+    }
     if (status != 206) haveSize = 0;  // 不支持续传就从头下载
     uint64_t total = (cl > 0) ? (uint64_t)cl + haveSize : 0;
     dlCtx.total = total;
