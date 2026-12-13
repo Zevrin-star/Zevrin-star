@@ -215,7 +215,7 @@ bool InstallForge(const std::wstring& mcVersion, const std::wstring& forgeVersio
 
     tick(30, L"运行 Forge 安装器（可能要一两分钟）…");
 
-    std::vector<std::wstring> argv = { java, L"-jar", installer, L"--installClient" };
+    std::vector<std::wstring> argv = { java, L"-jar", installer, L"--installClient", DataDir() };
     rb::pal::ProcResult res;
     if (!rb::pal::RunProcess(argv, DataDir(), res, err)) {
         err = L"启动 Forge 安装器失败：" + err;
@@ -349,9 +349,13 @@ static void EnsureLauncherProfiles() {
 }
 
 static bool RunJavaInstaller(const std::wstring& java, const std::wstring& jar,
-                             const std::wstring& args, std::wstring& err) {
+                             const std::wstring& args, const std::wstring& targetDir,
+                             std::wstring& err) {
     std::vector<std::wstring> argv = { java, L"-jar", jar };
     for (const std::wstring& a : SplitArgs(args)) argv.push_back(a);
+    // 安装器（NeoForge / Forge 的 SimpleInstaller）默认目标目录是 ~/.minecraft，
+    // 不读进程工作目录；必须把 rb-data 作为 --installClient 的目录参数显式传进去。
+    if (!targetDir.empty()) argv.push_back(targetDir);
 
     rb::pal::ProcResult res;
     if (!rb::pal::RunProcess(argv, DataDir(), res, err)) {
@@ -539,7 +543,7 @@ bool InstallNeoForge(const std::wstring& mcVersion, const std::wstring& neoforge
     }
 
     tick(72, L"运行 NeoForge 安装器（要一两分钟）…");
-    if (!RunJavaInstaller(java, patched, L"--installClient", err)) return false;
+    if (!RunJavaInstaller(java, patched, L"--installClient", DataDir(), err)) return false;
 
     tick(80, L"检查 NeoForge 安装结果…");
     std::wstring found = FindVersionDirByKeyword(L"neoforge");
@@ -603,7 +607,7 @@ bool InstallQuilt(const std::wstring& mcVersion, const std::wstring& loaderVersi
     std::wstring args = L"install client " + mcVersion;
     if (!loaderVersion.empty()) args += L" " + loaderVersion;
     args += L" \"--install-dir=" + DataDir() + L"\"";
-    if (!RunJavaInstaller(java, installer, args, err)) {
+    if (!RunJavaInstaller(java, installer, args, L"", err)) {
         err += L"\n\nQuilt 目前只支持一部分 Minecraft 版本，太新的版本它自己也装不上。";
         return false;
     }

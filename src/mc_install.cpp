@@ -475,14 +475,9 @@ static bool ParseOneLibrary(const json::Value& v, std::vector<LibraryFile>& out)
         return true;
     }
 
-    if (!art.path.empty() && !art.url.empty()) out.push_back(art);
-    else if (!art.path.empty() && a == nullptr) {
-        // 少数老版本库没有 downloads 段，按 maven 规则自己拼地址
-        LibraryFile lf;
-        lf.name = name;
-        lf.path = MavenPath(name);
-        out.push_back(lf);   // url 留空：启动时如果文件不存在会提示
-    }
+    // path 非空就入库：Forge 等加载器的 client 包由安装器本地提供，profile 里 url 留空，
+    // 这类库不需要重新下载，只在 classpath 里引用本地文件；下载阶段会按本地是否已存在跳过。
+    if (!art.path.empty()) out.push_back(art);
 
     // ---- 老式 natives jar（1.12 及之前：natives.windows + classifiers）----
     const json::Value* natives = v.Get("natives");
@@ -582,6 +577,21 @@ bool LoadVersionMeta(const std::wstring& versionId, VersionMeta& out, std::wstri
     if (local.id.empty()) local.id = versionId;
 
     out = local;
+
+    // 单个 json 内部也可能把同一坐标原样列两遍（Forge profile 会在两个段重复出现
+    // asm / guava / JarJarFileSystems 等）。按完整坐标 g:a:version[:classifier] 去重，
+    // 保留先出现的一条；不同 classifier（如 forge 的 universal / client）坐标不同，照常保留。
+    {
+        std::vector<LibraryFile> dedup;
+        std::vector<std::wstring> seen;
+        for (const LibraryFile& lib : out.libs) {
+            bool dup = false;
+            for (const std::wstring& s : seen) if (s == lib.name) { dup = true; break; }
+            if (!dup) { seen.push_back(lib.name); dedup.push_back(lib); }
+        }
+        out.libs.swap(dedup);
+    }
+
     out.argRoots.clear();
     out.argRoots.push_back(root);   // 自己在前，父版本在后
 
@@ -740,8 +750,13 @@ bool InstallVersion(const std::wstring& versionId, const InstallOptions& opt,
     for (const LibraryFile& lib : meta.libs) {
         if (lib.native) continue;
         std::wstring dest = Join(LibrariesDir(), lib.path);
-        std::wstring dir = dest.substr(0, dest.find_last_of(L"\\/"));
-        EnsureDir(dir);
+        EnsureDir(dest.substr(0, dest.find_last_of(L"\\/")));
+        if (lib.url.empty()) {
+            // 安装器本地提供的库（如 Forge client.jar）：profile 不写下载地址，
+            // 本地已落盘就直接进 classpath；缺失且无地址则记失败跳过。
+            if (FileExists(dest) && GetFileSize(dest) > 0) { ++report.skipped; continue; }
+            ++report.failed; continue;
+        }
         if (!FetchFile(lib.url, dest, lib.sha1, opt.verifyHash, opt.useMirror, report, err)) {
             // 单个库失败不致命（有些老版本的库地址已经 404），记下来继续
             ++report.failed;

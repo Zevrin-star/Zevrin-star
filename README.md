@@ -637,7 +637,9 @@ natives_directory / classpath / launcher_name / launcher_version / library_direc
 | natives 解压 | ⚠️ **只在 Wine 里失败**（Wine 没有 `tar.exe`/`powershell.exe`）；代码优先 `tar.exe`（Win10+ 自带），老系统退到 PowerShell `Expand-Archive` |
 | assets 批量下载 | ⚠️ 自测里用 `skipAssets` 跳过（几百 MB）；代码路径写好但没跑全量 |
 | Fabric 安装 + 合并父版本 | ✅ 真实拉 `meta.fabricmc.net` 的 profile json，合并后 classpath 同时含原版 jar 和 fabric 库 |
-| Forge 安装 | ⚠️ 只验证了「推荐版本能查到」（官方 `promotions_slim.json` 国内常超时，已加 `maven-metadata.xml` 兜底）；installer 本身需要 Java，本环境没跑 |
+| Forge 安装 | ✅ Linux 实跑 54.1.6（1.21.4）：安装器落 rb-data，profile 合并父版本，真实启动进主菜单 |
+| NeoForge 安装 | ⚠️ 安装 / 预置库 / 换源 / profile 解析通过；真实启动卡在 ModLauncher 模块层冲突，待排查 |
+| Quilt 安装 | ⚠️ 代码已接目录参数，本环境未端到端实跑 |
 | 启动命令行拼装 | ✅ 自测逐条断言（无残留 `${}`、离线 token=0、javaagent 在 -cp 前、natives 目录、classpath 含原版 jar） |
 | 版本列表拉取不卡界面 | ✅ 移到工作线程（`CreateThread` + `PostMessage`），Wine 里拉取中可切页；失败弹提示并恢复按钮 |
 | WinHTTP 超时 | ✅ `WinHttpSetTimeouts(6s/8s/25s/45s)`，DNS 或连接卡住不再无限等待 |
@@ -766,7 +768,7 @@ rockbox-launcher/
 - [x] 完整版本安装：libraries / assets / client.jar 下载 + SHA1 校验（串行队列，可断点续传）
 - [x] 启动参数拼装，真正 CreateProcess 拉起 Java
 - [x] Fabric 安装器（meta 拉 profile json，验证过）
-- [x] Forge 安装器（跑官方 installer `--installClient`；本环境没实跑）
+- [x] Forge 安装器（官方 installer `--installClient <目录>`；Linux 实跑 54.1.6 进主菜单）
 - [x] 离线账号（标准 UUID）
 - [x] 第三方皮肤站登录（LittleSkin / Yggdrasil 协议）
 - [x] authlib-injector 下载 + sha256 校验 + `-javaagent` 参数
@@ -848,8 +850,15 @@ deb 依赖系统运行库（`libqt6widgets6 / libqt6gui6 / libqt6core6 / libqt6d
 > - Java 21 拉起客户端，进入主菜单并进入单人世界，地形 / 天空 / HUD / 物品栏正常渲染；
 > - Fabric 0.20.1 加载器拉起：按 `group:artifact` 合并去重同名库，Mixin / MixinExtras 注入正常；
 >   第三方模组（含嵌套 jar 的 JiJ 附属）经实例 `mods/` 扫描加载，Fabric API 依赖满足后 55 个 mod 进入主菜单。
+> - Forge 54.1.6（MC 1.21.4）安装器在 Linux 实跑：profile `1.21.4-forge-54.1.6`，
+>   引导库与 client 包进 classpath，真实启动进入主菜单，底部显示 `Forge 54.1.6 (2 mods loaded)`，`Mods` 按钮存在。
 > - Linux 打包：deb 目录结构、依赖声明、ldd 无缺失库、offscreen 冒烟通过；AppImage 便携包已实际产出，
 >   解压后 offscreen 冒烟存活（无 FUSE 环境以 `--appimage-extract` 方式验证）。
 >
-> 尚未在对应环境实跑：Forge / NeoForge / Quilt 安装器；Windows 原生分支的本轮改动未回编验证；
-> Linux 自动更新机制未接入；第三方模组在世界内的实际玩法（移动 / 破坏放置 / 存档退出重进）未逐项测。
+> 已知遗留与待办：
+> - NeoForge 21.4.161 安装链路已通：安装器目录参数、库预置、换源、profile 解析正常，`-cp` 库文件本地齐全；
+>   但真实启动卡在 ModLauncher 11.0.4 的 Java 模块层 `ResolutionException`（client jar 被同时识别为
+>   显式 `minecraft` 模块与自动模块 `_1._21._4`，`net.minecraft.obfuscate` 包冲突），仍在排查，未实跑进主菜单。
+> - Quilt 安装器代码已接好目录参数，但本环境未端到端实跑；
+> - Windows 原生分支的本轮改动未回编验证；Linux 自动更新机制未接入；
+>   第三方模组在世界内的实际玩法（移动 / 破坏放置 / 存档退出重进）未逐项测。
