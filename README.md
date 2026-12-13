@@ -300,7 +300,7 @@ v0.4.4 截图上能直接看出来的四处：
 - 颜色：底 `#1E1F22`、面板 `#2E3034`、线 `#404349`、正文 `#E8EAED`、次要 `#969CA3`、强调 `#7ABAFF`。
 
 这一版在 Linux + Wine 里逐页截过图验证（实例首页 / 下载中心五态 / 全局设置 / 账号页，深色浅色各一遍），
-真实 Windows 上的字体渲染和下拉列表明暗还没验过；Quilt/NeoForge 只在 Linux 上端到端装通过。
+真实 Windows 上的字体渲染和下拉列表明暗还没验过；Quilt / NeoForge 现已在 Linux 端到端跑通进主菜单。
 
 ### v0.5.0：PCL / HMCL 融合的 RBL 视觉语言
 
@@ -639,7 +639,7 @@ natives_directory / classpath / launcher_name / launcher_version / library_direc
 | Fabric 安装 + 合并父版本 | ✅ 真实拉 `meta.fabricmc.net` 的 profile json，合并后 classpath 同时含原版 jar 和 fabric 库 |
 | Forge 安装 | ✅ Linux 实跑 54.1.6（1.21.4）：安装器落 rb-data，profile 合并父版本，真实启动进主菜单 |
 | NeoForge 安装 | ✅ Linux 实跑 21.4.161（1.21.4）：安装器落 rb-data，profile 解析正常；排除原版 client.jar 后真实启动进主菜单 |
-| Quilt 安装 | ⚠️ 代码已接目录参数，本环境未端到端实跑 |
+| Quilt 安装 | ✅ Linux 实跑 0.30.2（1.21.4）：安装器落 rb-data，profile 合并父版本，真实启动进主菜单（`Quilt Loader 0.30.2 (Modded)`） |
 | 启动命令行拼装 | ✅ 自测逐条断言（无残留 `${}`、离线 token=0、javaagent 在 -cp 前、natives 目录、classpath 含原版 jar） |
 | 版本列表拉取不卡界面 | ✅ 移到工作线程（`CreateThread` + `PostMessage`），Wine 里拉取中可切页；失败弹提示并恢复按钮 |
 | WinHTTP 超时 | ✅ `WinHttpSetTimeouts(6s/8s/25s/45s)`，DNS 或连接卡住不再无限等待 |
@@ -777,7 +777,7 @@ rockbox-launcher/
 - [x] 版本列表异步拉取 + WinHTTP 超时 + 代理失效直连回退（v0.2 补丁）
 - [x] 镜像源自动择优（官方 / BMCLAPI 主域 / 备用域）+ 选源结果持久化
 - [ ] 并发下载队列（现在是串行，259 个资源文件会慢）
-- [ ] Quilt 加载器
+- [x] Quilt 加载器
 - [ ] 深色主题（自绘控件）
 - [ ] 实例导出为 zip / 从 zip 导入整合包
 
@@ -857,10 +857,13 @@ deb 依赖系统运行库（`libqt6widgets6 / libqt6gui6 / libqt6core6 / libqt6d
 >   原版 `versions/<mc>/<mc>.jar` 不能再进类路径——否则 ModLauncher 11 会把它当成第二个自动模块
 >   （纯数字版本文件名推导成 `_<mc>._<mc>._<mc>`），与显式 `minecraft` 模块在 `net.minecraft.obfuscate`
 >   包上冲突，启动抛 `ResolutionException`。启动器已按 mainClass（`bootstraplauncher`）识别 NeoForge 并排除该 jar。
+> - Quilt 0.30.2（MC 1.21.4）安装器在 Linux 实跑并进入主菜单，底部显示 `Quilt Loader 0.30.2 (Modded)`，
+>   mainClass 为 `org.quiltmc.loader.impl.launch.knot.KnotClient`。实跑中修掉一个跨版本继承库的去重 bug：
+>   父版本的普通库与同 group:artifact 的 `natives-linux` 原生库原本只按 group:artifact 判重，原生库被当成
+>   重复项丢弃，natives 目录为空、启动时找不到 `.so`；现按 group:artifact + classifier 双重判重，原生库保留。
 > - Linux 打包：deb 目录结构、依赖声明、ldd 无缺失库、offscreen 冒烟通过；AppImage 便携包已实际产出，
 >   解压后 offscreen 冒烟存活（无 FUSE 环境以 `--appimage-extract` 方式验证）。
 >
 > 已知遗留与待办：
-> - Quilt 安装器代码已接好目录参数，但本环境未端到端实跑；
 > - Windows 原生分支的本轮改动未回编验证；Linux 自动更新机制未接入；
 >   第三方模组在世界内的实际玩法（移动 / 破坏放置 / 存档退出重进）未逐项测。

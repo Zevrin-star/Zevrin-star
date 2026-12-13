@@ -365,6 +365,18 @@ static std::wstring MavenGA(const std::wstring& coord) {
     return g + L":" + a;
 }
 
+// group:artifact:version[:classifier] → classifier（无则空串）
+static std::wstring MavenClassifier(const std::wstring& coord) {
+    std::vector<std::wstring> parts;
+    std::wstring cur;
+    for (wchar_t c : coord) {
+        if (c == L':') { parts.push_back(cur); cur.clear(); }
+        else cur.push_back(c);
+    }
+    parts.push_back(cur);
+    return parts.size() >= 4 ? parts[3] : L"";
+}
+
 // group:artifact:version[:classifier] → 相对 libraries 的路径
 std::wstring MavenPath(const std::wstring& name) {
     std::vector<std::wstring> parts;
@@ -604,11 +616,14 @@ bool LoadVersionMeta(const std::wstring& versionId, VersionMeta& out, std::wstri
         // 库：自己的优先，父版本补齐。同名 group:artifact 视为同一条库，
         // 加载器（自己）的版本覆盖父版本——否则像 asm 9.6 / asm 9.10.1 这种
         // 跨版本同名包会同时进 classpath，被 Fabric Loader 判为重复 ASM 拒绝启动。
+        // 判重必须同时比对 classifier：普通库与同 GA 的 natives-linux 原生库坐标不同，
+        // 不能互相覆盖，否则原生库被去重丢掉、启动时找不到 .so。
         for (const LibraryFile& pl : parent.libs) {
             std::wstring plGa = MavenGA(pl.name);
+            std::wstring plCls = MavenClassifier(pl.name);
             bool dup = false;
             for (const LibraryFile& ml : out.libs)
-                if (MavenGA(ml.name) == plGa) { dup = true; break; }
+                if (MavenGA(ml.name) == plGa && MavenClassifier(ml.name) == plCls) { dup = true; break; }
             if (!dup) out.libs.push_back(pl);
         }
         if (out.mainClass.empty()) out.mainClass = parent.mainClass;
