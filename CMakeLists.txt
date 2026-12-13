@@ -106,4 +106,11 @@ endif()
 if(NOT WIN32)
     target_compile_options(RockBox PRIVATE
         -Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
+
+    # 安装到系统：二进制 + 桌面条目 + 图标（与 tools/package_linux.sh 的 deb 目录树一致）
+    install(TARGETS RockBox RUNTIME DESTINATION bin)
+    install(FILES res/rockbox.desktop DESTINATION share/applications)
+    install(FILES res/rockbox-1024.png
+        RENAME rockbox.png
+        DESTINATION share/icons/hicolor/1024x1024/applications)
 endif()

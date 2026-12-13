@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RockBox Launcher
+GenericName=Minecraft Launcher
+Comment=RockBox 岩匣启动器：原版 / Fabric
+Exec=RockBox
+Icon=rockbox
+Terminal=false
+Categories=Game;Utility;
+Keywords=minecraft;fabric;launcher;

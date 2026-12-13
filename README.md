@@ -821,8 +821,30 @@ make -j4
 ./net_selftest                  # 多源择优 + 清单解析
 ```
 
-> 进度：Linux 核心业务层已编译通过、上述离线自测全绿；Qt 界面已复刻实例 / 下载中心 / 账号 / 设置四页。
-> 下载中心支持原版版本清单拉取与安装（Fabric / Forge / NeoForge / Quilt 可选），以及
-> Modrinth 模组 / 整合包 / 资源包 / 光影搜索与安装；账号页支持离线账号、皮肤站（Yggdrasil）登录、
-> 设为默认、删除、微软设备码登录；设置页接线 Java 路径、JVM 参数、镜像源、语言、深浅主题。
-> 尚未完成：真实联网安装与加载器安装器实跑验证、与旧版一致的圆角 / 动效 QSS 细节。
+### 打包成 Linux 安装包
+
+```bash
+# 一键产出 deb（Release 构建 + 目录树 + dpkg-deb）
+./tools/package_linux.sh
+# 产物：dist/RockBox_<版本>_<架构>.deb
+# 安装：sudo apt install ./dist/RockBox_<版本>_<架构>.deb
+# 卸载：sudo apt remove rockbox-launcher
+```
+
+deb 依赖系统运行库（`libqt6widgets6 / libqt6gui6 / libqt6core6 / libqt6dbus6 / libcurl4 / libssl3`），
+不打包 JRE——运行游戏前需自行安装 **Java 21**（1.21.4 起要求 21）。
+
+> 也可走 `cmake --install .` 直接把二进制、桌面条目、图标装到系统对应目录。
+> 便携单文件（AppImage）流程见 `tools/package_linux.sh` 末尾注释；本仓库默认只出 deb。
+
+> 进度：Linux 核心业务层已编译通过、离线自测全绿；Qt 界面已复刻实例 / 下载中心 / 账号 / 设置四页，
+> 深浅两套 QSS 圆角与三态动效对齐旧版。
+>
+> 已在 Linux（无头软件渲染）端到端实跑验证：
+> - 联网安装 1.21.4 客户端 + 库 + 资源，按当前平台选 natives（`.so`，不再混进 Windows `.dll`）；
+> - Java 21 拉起客户端，进入主菜单并进入单人世界，地形 / 天空 / HUD / 物品栏正常渲染；
+> - Fabric 0.20.1 加载器拉起：按 `group:artifact` 合并去重同名库，Mixin / MixinExtras 注入正常；
+>   第三方模组（含嵌套 jar 的 JiJ 附属）经实例 `mods/` 扫描加载，Fabric API 依赖满足后 55 个 mod 进入主菜单。
+>
+> 尚未在对应环境实跑：Forge / NeoForge / Quilt 安装器；Windows 原生分支的本轮改动未回编验证；
+> Linux 自动更新机制未接入；第三方模组在世界内的实际玩法（移动 / 破坏放置 / 存档退出重进）未逐项测。
