@@ -309,6 +309,21 @@ static bool ArchMatch(const std::wstring& ruleArch) {
     return false;
 }
 
+// classifier（如 linux-aarch_64 / linux-x86_64 / windows-arm64）里带架构标识时，
+// 与当前架构不符则判为异构包，不进 classpath。
+static bool ClassifierArchMismatch(const std::wstring& cls) {
+    if (cls.empty()) return false;
+    bool arm = cls.find(L"aarch") != std::wstring::npos ||
+               cls.find(L"arm64") != std::wstring::npos ||
+               cls.find(L"arm-v7") != std::wstring::npos;
+    bool x64 = cls.find(L"x86_64") != std::wstring::npos ||
+               cls.find(L"amd64") != std::wstring::npos;
+    bool armP = CurrentArch() == L"aarch64";
+    if (arm && !armP) return true;
+    if (x64 && armP) return true;
+    return false;
+}
+
 static bool RuleMatches(const json::Value& rule) {
     const json::Value* os = rule.Get("os");
     if (os) {
@@ -403,6 +418,10 @@ static bool ParseOneLibrary(const json::Value& v, std::vector<LibraryFile>& out)
     bool otherNativePack = (parts.size() >= 4 && parts[3].compare(0, 8, L"natives-") == 0);
     if (otherNativePack && !nativeCls) return true;
 
+    // 同 OS 多架构的 classifier（linux-aarch_64 / linux-x86_64 等）：异构包直接跳过
+    std::wstring cls = parts.size() >= 4 ? parts[3] : L"";
+    if (ClassifierArchMismatch(cls)) return true;
+
     LibraryFile art;
     art.name = name;
     const json::Value* a = dl ? dl->Get("artifact") : nullptr;
@@ -494,8 +513,9 @@ static bool ParseVersionJson(const json::Value& root, VersionMeta& m, std::wstri
     if (logClient) {
         const json::Value* file = logClient->Get("file");
         if (file) {
-            m.loggingFileId  = file->GetW("id");
-            m.loggingFileUrl = file->GetW("url");
+            m.loggingFileId   = file->GetW("id");
+            m.loggingFileUrl  = file->GetW("url");
+            m.loggingFileSha1 = file->GetW("sha1");
         }
         m.loggingArgument = logClient->GetW("argument");
     }
@@ -727,7 +747,7 @@ bool InstallVersion(const std::wstring& versionId, const InstallOptions& opt,
         std::wstring cfgDir = Join(AssetsDir(), L"log_configs");
         EnsureDir(cfgDir);
         std::wstring dest = Join(cfgDir, meta.loggingFileId.empty() ? L"client.xml" : meta.loggingFileId);
-        FetchFile(meta.loggingFileUrl, dest, L"", false, opt.useMirror, report, err);
+        FetchFile(meta.loggingFileUrl, dest, meta.loggingFileSha1, true, opt.useMirror, report, err);
     }
 
     // ---------- 5. assets ----------

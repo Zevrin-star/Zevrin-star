@@ -50,6 +50,7 @@ struct VersionMeta {
 
     std::wstring loggingFileId;     // logging.client.file.id
     std::wstring loggingFileUrl;
+    std::wstring loggingFileSha1;
     std::wstring loggingArgument;   // 含 ${path}
 
     std::vector<LibraryFile> libs;     // 已按 rules 过滤，含 native
