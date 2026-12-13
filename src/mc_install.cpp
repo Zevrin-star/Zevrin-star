@@ -42,8 +42,9 @@ std::wstring MirrorUrl(const std::wstring& url) {
     struct Pair { const wchar_t* from; const wchar_t* suffix; };
     static const Pair kMap[] = {
         {L"https://libraries.minecraft.net",          L"/maven"},
+        {L"https://maven.fabricmc.net",               L"/maven"},
         {L"https://piston-meta.mojang.com",           L""},
-        {L"https://piston-data.mojang.com",           L""},
+        {L"https://piston-data.mojang.com",            L""},
         {L"https://launchermeta.mojang.com",          L""},
         {L"https://launcher.mojang.com",              L""},
         {L"https://resources.download.minecraft.net", L"/assets"},
@@ -353,6 +354,17 @@ static bool RulesAllow(const json::Value* rules) {
     return allow;
 }
 
+// 取 maven 坐标的 group:artifact（去掉版本与 classifier），用于跨版本同名库去重
+static std::wstring MavenGA(const std::wstring& coord) {
+    size_t c1 = coord.find(L':');
+    if (c1 == std::wstring::npos) return coord;
+    std::wstring g = coord.substr(0, c1);
+    size_t c2 = coord.find(L':', c1 + 1);
+    std::wstring a = (c2 == std::wstring::npos) ? coord.substr(c1 + 1)
+                                                 : coord.substr(c1 + 1, c2 - c1 - 1);
+    return g + L":" + a;
+}
+
 // group:artifact:version[:classifier] → 相对 libraries 的路径
 std::wstring MavenPath(const std::wstring& name) {
     std::vector<std::wstring> parts;
@@ -381,6 +393,16 @@ std::wstring MavenPath(const std::wstring& name) {
     file += L".jar";
 
     return group + sep + artifact + sep + version + sep + file;
+}
+
+// maven 仓库根 + 相对路径拼下载地址（URL 里统一用正斜杠，去掉重复的斜杠）
+static std::wstring JoinMavenUrl(const std::wstring& repo, const std::wstring& rel) {
+    std::wstring r = repo;
+    while (!r.empty() && (r.back() == L'/' || r.back() == L'\\')) r.pop_back();
+    std::wstring p = rel;
+    while (!p.empty() && (p.front() == L'/' || p.front() == L'\\')) p.erase(p.begin());
+    for (wchar_t& c : p) if (c == L'\\') c = L'/';
+    return r + L"/" + p;
 }
 
 static unsigned long long GetFileSize(const std::wstring& path) {
@@ -431,7 +453,14 @@ static bool ParseOneLibrary(const json::Value& v, std::vector<LibraryFile>& out)
         art.size = (unsigned long long)a->GetNum("size", 0);
         art.path = a->GetW("path");
     }
+    // Fabric / Forge profile 常见写法：没有 downloads 段，仓库根写在顶层 "url"，
+    // 坐标写在 "name" 上；sha1/size 也可能在顶层。
+    const json::Value* repoV = v.Get("url");
+    std::wstring repo = repoV ? repoV->WStr() : L"";
     if (art.path.empty()) art.path = MavenPath(name);
+    if (art.sha1.empty()) art.sha1 = v.GetW("sha1");
+    if (art.size == 0) art.size = (unsigned long long)v.GetNum("size", 0);
+    if (art.url.empty() && !repo.empty()) art.url = JoinMavenUrl(repo, art.path);
 
     if (nativeCls) {
         if (!art.url.empty()) {
@@ -562,11 +591,14 @@ bool LoadVersionMeta(const std::wstring& versionId, VersionMeta& out, std::wstri
             err = L"加载父版本 " + local.inheritsFrom + L" 失败：" + err;
             return false;
         }
-        // 库：自己的优先，父版本补齐（同名同路径去重）
+        // 库：自己的优先，父版本补齐。同名 group:artifact 视为同一条库，
+        // 加载器（自己）的版本覆盖父版本——否则像 asm 9.6 / asm 9.10.1 这种
+        // 跨版本同名包会同时进 classpath，被 Fabric Loader 判为重复 ASM 拒绝启动。
         for (const LibraryFile& pl : parent.libs) {
+            std::wstring plGa = MavenGA(pl.name);
             bool dup = false;
             for (const LibraryFile& ml : out.libs)
-                if (ml.path == pl.path) { dup = true; break; }
+                if (MavenGA(ml.name) == plGa) { dup = true; break; }
             if (!dup) out.libs.push_back(pl);
         }
         if (out.mainClass.empty()) out.mainClass = parent.mainClass;
