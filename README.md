@@ -835,7 +835,10 @@ deb 依赖系统运行库（`libqt6widgets6 / libqt6gui6 / libqt6core6 / libqt6d
 不打包 JRE——运行游戏前需自行安装 **Java 21**（1.21.4 起要求 21）。
 
 > 也可走 `cmake --install .` 直接把二进制、桌面条目、图标装到系统对应目录。
-> 便携单文件（AppImage）流程见 `tools/package_linux.sh` 末尾注释；本仓库默认只出 deb。
+>
+> **AppImage 便携单文件**：脚本检测到 `appimagetool` 已安装时，会在 deb 之外额外把 Qt6 运行库、
+> 平台/图片格式插件一并打进 `dist/RockBox_<版本>_<架构>.AppImage`（解压即跑，不依赖系统 Qt6）；
+> 未安装 `appimagetool` 时自动跳过，只产出 deb。AppImage 同样不打包 JRE，运行游戏仍需自备 Java 21。
 
 > 进度：Linux 核心业务层已编译通过、离线自测全绿；Qt 界面已复刻实例 / 下载中心 / 账号 / 设置四页，
 > 深浅两套 QSS 圆角与三态动效对齐旧版。
@@ -845,6 +848,8 @@ deb 依赖系统运行库（`libqt6widgets6 / libqt6gui6 / libqt6core6 / libqt6d
 > - Java 21 拉起客户端，进入主菜单并进入单人世界，地形 / 天空 / HUD / 物品栏正常渲染；
 > - Fabric 0.20.1 加载器拉起：按 `group:artifact` 合并去重同名库，Mixin / MixinExtras 注入正常；
 >   第三方模组（含嵌套 jar 的 JiJ 附属）经实例 `mods/` 扫描加载，Fabric API 依赖满足后 55 个 mod 进入主菜单。
+> - Linux 打包：deb 目录结构、依赖声明、ldd 无缺失库、offscreen 冒烟通过；AppImage 便携包已实际产出，
+>   解压后 offscreen 冒烟存活（无 FUSE 环境以 `--appimage-extract` 方式验证）。
 >
 > 尚未在对应环境实跑：Forge / NeoForge / Quilt 安装器；Windows 原生分支的本轮改动未回编验证；
 > Linux 自动更新机制未接入；第三方模组在世界内的实际玩法（移动 / 破坏放置 / 存档退出重进）未逐项测。

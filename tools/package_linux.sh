@@ -79,16 +79,67 @@ echo "✔ 完成：$ROOT_DIR/$DIST_DIR/$DEB_NAME"
 echo "  安装：sudo apt install ./$DIST_DIR/$DEB_NAME"
 echo "  卸载：sudo apt remove rockbox-launcher"
 
-# ============================================================================
-# 可选：AppImage（便携单文件，把 Qt6 运行库一并打进去）
-#
-# 依赖：appimagetool、linuxdeploy（或 linuxdeployqt）。示例流程：
-#   mkdir -p AppDir/usr/bin
-#   cp build-release/RockBox AppDir/usr/bin/
-#   linuxdeploy --appdir AppDir --desktop-file res/rockbox.desktop \
-#               --icon-file res/rockbox-1024.png
-#   appimagetool AppDir RockBox_${VERSION}_${ARCH}.AppImage
-#
-# 说明：AppImage 不依赖系统 Qt6，适合不装开发库的发行版；
-# deb 体积更小、走系统库升级。两种产物二选一即可。
-# ============================================================================
+# ---- 5. 可选 AppImage（检测到 appimagetool 时额外产出便携单文件）----
+collect_libs() {
+    local bin="$1"
+    ldd "$bin" 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*' | while read -r lib; do
+        case "$lib" in
+            */ld-linux-x86-64.so.2|*/libc.so.6|*/libm.so.6|*/libdl.so.2|*/libpthread.so.0|*/librt.so.1) continue ;;
+            *) [ -f "$lib" ] && echo "$lib" ;;
+        esac
+    done
+}
+
+if command -v appimagetool >/dev/null 2>&1; then
+    echo "==> 组装 AppImage 便携包"
+    APPDIR="$DIST_DIR/AppDir"
+    rm -rf "$APPDIR"
+    mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/plugins/qt6"
+    install -m 755 "$BUILD_DIR/RockBox" "$APPDIR/usr/bin/RockBox"
+    install -m 644 res/rockbox.desktop  "$APPDIR/rockbox.desktop"
+    install -m 644 res/rockbox-1024.png "$APPDIR/rockbox.png"
+
+    # 探测 Qt6 插件目录（先按 Qt6Core 所在目录推导，再回退通用路径）
+    QT6CORE="$(ldd "$BUILD_DIR/RockBox" | grep -m1 libQt6Core | awk '{print $3}')"
+    QPLUGINS=""
+    for cand in "$(dirname "$QT6CORE")/qt6/plugins" /usr/lib/x86_64-linux-gnu/qt6/plugins; do
+        [ -d "$cand/platforms" ] && QPLUGINS="$cand" && break
+    done
+
+    APP_LIBS=()
+    mapfile -t APP_LIBS < <(collect_libs "$BUILD_DIR/RockBox")
+    if [[ -n "$QPLUGINS" ]]; then
+        for sub in platforms imageformats networkinformation tls; do
+            [ -d "$QPLUGINS/$sub" ] || continue
+            mkdir -p "$APPDIR/usr/plugins/qt6/$sub"
+            cp -n "$QPLUGINS/$sub"/*.so "$APPDIR/usr/plugins/qt6/$sub/" 2>/dev/null || true
+            while read -r p; do
+                mapfile -t more < <(collect_libs "$p")
+                APP_LIBS+=("${more[@]}")
+            done < <(find "$APPDIR/usr/plugins/qt6/$sub" -name '*.so')
+        done
+    fi
+
+    # 去重后拷入依赖库（不打包 glibc / 动态加载器）
+    printf '%s\n' "${APP_LIBS[@]}" | sort -u | while read -r lib; do
+        [ -f "$lib" ] && cp -n "$lib" "$APPDIR/usr/lib/" 2>/dev/null || true
+    done
+
+    cat > "$APPDIR/AppRun" <<'EOF'
+#!/bin/sh
+HERE=$(dirname "$(readlink -f "$0")")
+export APPDIR="$HERE"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QT_PLUGIN_PATH="$HERE/usr/plugins/qt6"
+export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/qt6/platforms"
+export XDG_DATA_DIRS="$HERE/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+exec "$HERE/usr/bin/RockBox" "$@"
+EOF
+    chmod +x "$APPDIR/AppRun"
+
+    APPIMAGE_NAME="RockBox_${VERSION}_${ARCH}.AppImage"
+    appimagetool -n "$APPDIR" "$DIST_DIR/$APPIMAGE_NAME"
+    echo "✔ AppImage：$ROOT_DIR/$DIST_DIR/$APPIMAGE_NAME"
+else
+    echo "==> 未安装 appimagetool，跳过 AppImage（仅产出 deb）"
+fi
