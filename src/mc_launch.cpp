@@ -290,11 +290,20 @@ bool BuildLaunchPlan(const std::wstring& versionId, const std::wstring& instance
         L':';
 #endif
 
-    std::wstring classpath = clientJar;
+    // NeoForge 的客户端由安装器产出的 srg.jar（production client provider）提供，
+    // 原版 versions/<mc>/<mc>.jar 不该再进类路径：否则 ModLauncher 11 会把它当成
+    // 第二个自动模块（纯数字版本文件名按数字段推导成 _<mc>._<mc>._<mc>），与显式
+    // minecraft 模块在 net.minecraft.obfuscate 包上冲突，启动抛 ResolutionException。
+    // 判定依据：NeoForge 引导类为 cpw.mods.bootstraplauncher.BootstrapLauncher；
+    // Forge(ForgeBootstrap) / Fabric(KnotClient) / 原版(Main) 仍保留 client.jar。
+    bool neoForge = meta.mainClass.find(L"bootstraplauncher") != std::wstring::npos;
+
+    std::wstring classpath;
+    if (!neoForge) classpath = clientJar;
     for (const LibraryFile& lib : meta.libs) {
         if (lib.native) continue;
         std::wstring p = Join(LibrariesDir(), lib.path);
-        classpath += cpSep;
+        if (!classpath.empty()) classpath += cpSep;
         classpath += p;
     }
 

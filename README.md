@@ -638,7 +638,7 @@ natives_directory / classpath / launcher_name / launcher_version / library_direc
 | assets 批量下载 | ⚠️ 自测里用 `skipAssets` 跳过（几百 MB）；代码路径写好但没跑全量 |
 | Fabric 安装 + 合并父版本 | ✅ 真实拉 `meta.fabricmc.net` 的 profile json，合并后 classpath 同时含原版 jar 和 fabric 库 |
 | Forge 安装 | ✅ Linux 实跑 54.1.6（1.21.4）：安装器落 rb-data，profile 合并父版本，真实启动进主菜单 |
-| NeoForge 安装 | ⚠️ 安装 / 预置库 / 换源 / profile 解析通过；真实启动卡在 ModLauncher 模块层冲突，待排查 |
+| NeoForge 安装 | ✅ Linux 实跑 21.4.161（1.21.4）：安装器落 rb-data，profile 解析正常；排除原版 client.jar 后真实启动进主菜单 |
 | Quilt 安装 | ⚠️ 代码已接目录参数，本环境未端到端实跑 |
 | 启动命令行拼装 | ✅ 自测逐条断言（无残留 `${}`、离线 token=0、javaagent 在 -cp 前、natives 目录、classpath 含原版 jar） |
 | 版本列表拉取不卡界面 | ✅ 移到工作线程（`CreateThread` + `PostMessage`），Wine 里拉取中可切页；失败弹提示并恢复按钮 |
@@ -852,13 +852,15 @@ deb 依赖系统运行库（`libqt6widgets6 / libqt6gui6 / libqt6core6 / libqt6d
 >   第三方模组（含嵌套 jar 的 JiJ 附属）经实例 `mods/` 扫描加载，Fabric API 依赖满足后 55 个 mod 进入主菜单。
 > - Forge 54.1.6（MC 1.21.4）安装器在 Linux 实跑：profile `1.21.4-forge-54.1.6`，
 >   引导库与 client 包进 classpath，真实启动进入主菜单，底部显示 `Forge 54.1.6 (2 mods loaded)`，`Mods` 按钮存在。
+> - NeoForge 21.4.161（MC 1.21.4）安装器在 Linux 实跑并进入主菜单，底部显示 `NeoForge 21.4.161 (2 mods)`，
+>   `Mods` 按钮存在。注意：NeoForge 的客户端由安装器产出的 srg.jar（production client provider）提供，
+>   原版 `versions/<mc>/<mc>.jar` 不能再进类路径——否则 ModLauncher 11 会把它当成第二个自动模块
+>   （纯数字版本文件名推导成 `_<mc>._<mc>._<mc>`），与显式 `minecraft` 模块在 `net.minecraft.obfuscate`
+>   包上冲突，启动抛 `ResolutionException`。启动器已按 mainClass（`bootstraplauncher`）识别 NeoForge 并排除该 jar。
 > - Linux 打包：deb 目录结构、依赖声明、ldd 无缺失库、offscreen 冒烟通过；AppImage 便携包已实际产出，
 >   解压后 offscreen 冒烟存活（无 FUSE 环境以 `--appimage-extract` 方式验证）。
 >
 > 已知遗留与待办：
-> - NeoForge 21.4.161 安装链路已通：安装器目录参数、库预置、换源、profile 解析正常，`-cp` 库文件本地齐全；
->   但真实启动卡在 ModLauncher 11.0.4 的 Java 模块层 `ResolutionException`（client jar 被同时识别为
->   显式 `minecraft` 模块与自动模块 `_1._21._4`，`net.minecraft.obfuscate` 包冲突），仍在排查，未实跑进主菜单。
 > - Quilt 安装器代码已接好目录参数，但本环境未端到端实跑；
 > - Windows 原生分支的本轮改动未回编验证；Linux 自动更新机制未接入；
 >   第三方模组在世界内的实际玩法（移动 / 破坏放置 / 存档退出重进）未逐项测。
