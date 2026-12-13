@@ -133,6 +133,7 @@ private:
     QString selectedAccountId() const;
     QString loaderIdAt(int idx) const;   // 模组搜索用的 Modrinth 加载器 id
     void applyTheme(const QString& theme);
+    QString themeStyleSheet(const QString& theme) const;
 
     rb::Config* cfg_ = nullptr;
     NetState    state_;

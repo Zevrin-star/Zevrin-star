@@ -309,6 +309,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 void MainWindow::buildUi() {
     auto* central = new QWidget(this);
+    central->setObjectName(QStringLiteral("central"));
     setCentralWidget(central);
     auto* root = new QVBoxLayout(central);
 
@@ -334,6 +335,7 @@ void MainWindow::buildInstancesPage() {
     btnRefresh_ = new QPushButton(QStringLiteral("刷新"), this);
     btnNewInst_ = new QPushButton(QStringLiteral("新建实例"), this);
     btnLaunch_  = new QPushButton(QStringLiteral("启动游戏"), this);
+    btnLaunch_->setObjectName(QStringLiteral("primary"));
     bar->addWidget(btnRefresh_);
     bar->addWidget(btnNewInst_);
     bar->addStretch();
@@ -393,6 +395,8 @@ void MainWindow::buildDownloadPage() {
     verBox_->setMaximumWidth(120);
     btnSearch_  = new QPushButton(QStringLiteral("搜索"), this);
     btnInstall_ = new QPushButton(QStringLiteral("安装到实例"), this);
+    btnSearch_->setObjectName(QStringLiteral("primary"));
+    btnInstall_->setObjectName(QStringLiteral("primary"));
     row2->addWidget(searchBox_);
     row2->addWidget(verBox_);
     row2->addWidget(btnSearch_);
@@ -434,6 +438,7 @@ void MainWindow::buildAccountPage() {
     btnDefault_= new QPushButton(QStringLiteral("设为默认"), this);
     btnDel_    = new QPushButton(QStringLiteral("删除账号"), this);
     btnMs_     = new QPushButton(QStringLiteral("微软登录"), this);
+    btnMs_->setObjectName(QStringLiteral("primary"));
     bar->addWidget(btnOff_);
     bar->addWidget(btnSkin_);
     bar->addWidget(btnDefault_);
@@ -1061,21 +1066,158 @@ void MainWindow::onMsReady() {
 }
 
 void MainWindow::applyTheme(const QString& theme) {
-    QPalette pal;
-    if (theme == QStringLiteral("dark")) {
-        pal.setColor(QPalette::Window, QColor(0x1e, 0x1f, 0x24));
-        pal.setColor(QPalette::WindowText, QColor(0xe6, 0xe6, 0xe6));
-        pal.setColor(QPalette::Base, QColor(0x26, 0x27, 0x2d));
-        pal.setColor(QPalette::AlternateBase, QColor(0x2e, 0x2f, 0x36));
-        pal.setColor(QPalette::Text, QColor(0xe6, 0xe6, 0xe6));
-        pal.setColor(QPalette::Button, QColor(0x2e, 0x2f, 0x36));
-        pal.setColor(QPalette::ButtonText, QColor(0xe6, 0xe6, 0xe6));
-        pal.setColor(QPalette::Highlight, QColor(0x4a, 0x90, 0xd9));
-        pal.setColor(QPalette::HighlightedText, QColor(0xff, 0xff, 0xff));
+    bool dark = (theme == QStringLiteral("dark"));
+
+    QString bg, card, elev, line, text, sub, accent, accentText,
+            soft, softEdge, hover, pressed;
+    if (dark) {
+        bg        = QStringLiteral("#14151A");
+        card      = QStringLiteral("#1B1D23");
+        elev      = QStringLiteral("#23262E");
+        line      = QStringLiteral("#31353F");
+        text      = QStringLiteral("#E9EAF0");
+        sub       = QStringLiteral("#8B93A1");
+        accent    = QStringLiteral("#F0A43C");
+        accentText= QStringLiteral("#201705");
+        soft      = QStringLiteral("#342810");
+        softEdge  = QStringLiteral("#604A1E");
+        hover     = QStringLiteral("#F7B254");
+        pressed   = QStringLiteral("#D38A2A");
     } else {
-        pal = QApplication::palette();
+        bg        = QStringLiteral("#EEF0F4");
+        card      = QStringLiteral("#FFFFFF");
+        elev      = QStringLiteral("#F7F8FB");
+        line      = QStringLiteral("#DBDEE6");
+        text      = QStringLiteral("#1B1D23");
+        sub       = QStringLiteral("#68707E");
+        accent    = QStringLiteral("#F0A43C");
+        accentText= QStringLiteral("#FFFFFF");
+        soft      = QStringLiteral("#FCEFD8");
+        softEdge  = QStringLiteral("#EED6B0");
+        hover     = QStringLiteral("#F7B254");
+        pressed   = QStringLiteral("#D38A2A");
     }
+
+    QPalette pal;
+    pal.setColor(QPalette::Window, QColor(bg));
+    pal.setColor(QPalette::WindowText, QColor(text));
+    pal.setColor(QPalette::Base, QColor(card));
+    pal.setColor(QPalette::AlternateBase, QColor(elev));
+    pal.setColor(QPalette::Text, QColor(text));
+    pal.setColor(QPalette::Button, QColor(elev));
+    pal.setColor(QPalette::ButtonText, QColor(text));
+    pal.setColor(QPalette::Highlight, QColor(accent));
+    pal.setColor(QPalette::HighlightedText, QColor(accentText));
     QApplication::setPalette(pal);
+
+    QString qss = themeStyleSheet(theme);
+    qApp->setStyleSheet(qss);
+}
+
+QString MainWindow::themeStyleSheet(const QString& theme) const {
+    bool dark = (theme == QStringLiteral("dark"));
+    QString bg, card, elev, line, text, sub, accent, accentText,
+            soft, softEdge, hover, pressed;
+    if (dark) {
+        bg = "#14151A"; card = "#1B1D23"; elev = "#23262E"; line = "#31353F";
+        text = "#E9EAF0"; sub = "#8B93A1"; accent = "#F0A43C";
+        accentText = "#201705"; soft = "#342810"; softEdge = "#604A1E";
+        hover = "#F7B254"; pressed = "#D38A2A";
+    } else {
+        bg = "#EEF0F4"; card = "#FFFFFF"; elev = "#F7F8FB"; line = "#DBDEE6";
+        text = "#1B1D23"; sub = "#68707E"; accent = "#F0A43C";
+        accentText = "#FFFFFF"; soft = "#FCEFD8"; softEdge = "#EED6B0";
+        hover = "#F7B254"; pressed = "#D38A2A";
+    }
+
+    return QStringLiteral(R"(
+        QWidget { color: %text%; }
+        QMainWindow, QWidget#central { background: %bg%; }
+
+        QPushButton {
+            background: %elev%;
+            color: %text%;
+            border: 1px solid %line%;
+            border-radius: 8px;
+            padding: 6px 14px;
+            min-height: 20px;
+        }
+        QPushButton:hover { background: %hover%; border-color: %accent%; }
+        QPushButton:pressed { background: %pressed%; }
+        QPushButton#primary {
+            background: %accent%;
+            color: %accentText%;
+            border: 1px solid %accent%;
+            font-weight: 600;
+        }
+        QPushButton#primary:hover { background: %hover%; color: %accentText%; }
+        QPushButton#primary:pressed { background: %pressed%; }
+
+        QLineEdit, QComboBox {
+            background: %card%;
+            color: %text%;
+            border: 1px solid %line%;
+            border-radius: 8px;
+            padding: 5px 8px;
+            min-height: 20px;
+        }
+        QLineEdit:focus, QComboBox:focus { border: 1px solid %accent%; }
+        QComboBox::drop-down { border: none; width: 20px; }
+        QComboBox QAbstractItemView {
+            background: %card%; color: %text%;
+            border: 1px solid %line%; border-radius: 8px;
+            selection-background-color: %soft%; selection-color: %accent%;
+        }
+
+        QListWidget {
+            background: %card%;
+            color: %text%;
+            border: 1px solid %line%;
+            border-radius: 10px;
+            padding: 4px;
+            outline: none;
+        }
+        QListWidget::item { padding: 7px 8px; border-radius: 8px; }
+        QListWidget::item:hover { background: %elev%; }
+        QListWidget::item:selected { background: %accent%; color: %accentText%; }
+
+        QTabWidget::pane {
+            background: %card%;
+            border: 1px solid %line%;
+            border-radius: 12px;
+            top: -1px;
+        }
+        QTabBar::tab {
+            background: %elev%;
+            color: %sub%;
+            border: 1px solid %line%;
+            border-radius: 11px;
+            padding: 6px 16px;
+            margin-right: 4px;
+        }
+        QTabBar::tab:selected {
+            background: %soft%;
+            color: %accent%;
+            border: 1px solid %accent%;
+        }
+
+        QProgressBar {
+            background: %elev%;
+            border: 1px solid %line%;
+            border-radius: 6px;
+            text-align: center;
+            height: 16px;
+            color: %text%;
+        }
+        QProgressBar::chunk { background: %accent%; border-radius: 6px; }
+
+        QLabel#sub { color: %sub%; }
+    )")
+        .replace("%bg%", bg).replace("%card%", card).replace("%elev%", elev)
+        .replace("%line%", line).replace("%text%", text).replace("%sub%", sub)
+        .replace("%accent%", accent).replace("%accentText%", accentText)
+        .replace("%soft%", soft).replace("%softEdge%", softEdge)
+        .replace("%hover%", hover).replace("%pressed%", pressed);
 }
 
 } // namespace RockBox
