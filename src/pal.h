@@ -15,6 +15,7 @@ std::string  WideToUtf8(const std::wstring& wide);
 
 // ---------- 环境变量 ----------
 std::wstring GetEnv(const wchar_t* name);
+bool SetEnv(const wchar_t* name, const wchar_t* value);  // value 为空则删除
 
 // ---------- 路径 / 目录 ----------
 std::wstring ExeDir();

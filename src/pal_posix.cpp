@@ -78,6 +78,12 @@ std::wstring GetEnv(const wchar_t* name) {
     return v ? Utf8ToWide(v) : std::wstring();
 }
 
+bool SetEnv(const wchar_t* name, const wchar_t* value) {
+    std::string key = WideToUtf8(name);
+    if (!value || *value == L'\0') { unsetenv(key.c_str()); return true; }
+    return setenv(key.c_str(), WideToUtf8(value).c_str(), 1) == 0;
+}
+
 // ---------------- 路径辅助 ----------------
 static fs::path ToP(const std::wstring& w) { return fs::path(WideToUtf8(w)); }
 static std::wstring FromP(const fs::path& p) { return Utf8ToWide(p.string()); }
@@ -92,6 +98,8 @@ std::wstring ExeDir() {
 }
 
 std::wstring DataDir() {
+    const char* override = std::getenv("ROCKBOX_DATA_DIR");
+    if (override && *override) return FromP(fs::path(override));
     const char* xdg = std::getenv("XDG_DATA_HOME");
     fs::path base;
     if (xdg && *xdg) base = fs::path(xdg);

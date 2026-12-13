@@ -3,6 +3,7 @@
 //      net_selftest <url>      —— 只测这一个地址（宽预算）
 #include "../src/net.h"
 #include "../src/core.h"
+#include "selftest_util.h"
 
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,7 @@ static std::string U8(const std::wstring& w) { return rb::WideToUtf8(w); }
 struct Src { const wchar_t* name; const wchar_t* url; };
 
 int main(int argc, char** argv) {
+    rb::selftest::SetupDataDir();
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif

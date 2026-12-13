@@ -4,6 +4,7 @@
 #include "auth.h"
 #include "core.h"
 #include "pal.h"
+#include "selftest_util.h"
 
 #include <cstdio>
 #include <string>
@@ -307,6 +308,7 @@ static void TestNetwork() {
 
 // ============================
 int main(int argc, char** argv) {
+    rb::selftest::SetupDataDir();
     bool net = false;
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--net") == 0) net = true;

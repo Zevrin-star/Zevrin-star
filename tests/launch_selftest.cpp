@@ -11,6 +11,7 @@
 #include "mod_loader.h"
 #include "jsonmini.h"
 #include "pal.h"
+#include "selftest_util.h"
 
 #include <cstdio>
 #include <cstring>
@@ -328,6 +329,7 @@ static void TestFabricInstall() {
 }
 
 int main(int argc, char** argv) {
+    rb::selftest::SetupDataDir();
     const char* fixture = (argc > 1) ? argv[1] : "1.21.4.json";
 
     std::printf("RockBox Launcher install/launch self-test\n");

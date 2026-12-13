@@ -47,6 +47,10 @@ std::wstring GetEnv(const wchar_t* name) {
     return v;
 }
 
+bool SetEnv(const wchar_t* name, const wchar_t* value) {
+    return SetEnvironmentVariableW(name, value) != 0;
+}
+
 // ---------------- 路径辅助 ----------------
 static fs::path ToP(const std::wstring& w) { return fs::path(WideToUtf8(w)); }
 static std::wstring FromP(const fs::path& p) { return Utf8ToWide(p.string()); }
@@ -59,7 +63,11 @@ std::wstring ExeDir() {
     return FromP(p.parent_path());
 }
 
-std::wstring DataDir() { return Join(ExeDir(), L"rb-data"); }
+std::wstring DataDir() {
+    std::wstring ov = GetEnv(L"ROCKBOX_DATA_DIR");
+    if (!ov.empty()) return ov;
+    return Join(ExeDir(), L"rb-data");
+}
 
 bool EnsureDir(const std::wstring& path) {
     std::error_code ec;
