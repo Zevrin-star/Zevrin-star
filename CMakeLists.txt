@@ -5,6 +5,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
+# 版本号：可用 -DROCKBOX_VERSION=x.y.z 覆盖，默认跟 tag 对齐
+if(NOT DEFINED ROCKBOX_VERSION)
+    set(ROCKBOX_VERSION "0.7.0")
+endif()
+
 # ------------------------------------------------------------------
 # 平台中立的业务模块（文件系统 / 配置 / 账号 / 安装 / 启动 / 模组 / 语言）
 # 这些模块只调 PAL（pal.h），不直接碰 Win32 / POSIX。
@@ -42,6 +47,7 @@ else()
     # Linux / 桌面：Qt 6 Widgets 界面 + libcurl 网络层 + POSIX PAL
     find_package(Qt6 COMPONENTS Widgets REQUIRED)
     find_package(OpenSSL REQUIRED)
+    find_package(CURL)
     set(PLATFORM_SOURCES
         src/net_posix.cpp
         src/pal_posix.cpp
@@ -49,12 +55,36 @@ else()
         src/main_window.cpp
     )
     set(NET_PLATFORM_SOURCES src/net_posix.cpp src/pal_posix.cpp)
-    set(PLATFORM_LIBS
-        Qt6::Widgets OpenSSL::Crypto curl pthread dl
-    )
-    set(SELFTEST_LIBS
-        OpenSSL::Crypto curl pthread dl
-    )
+
+    if(TARGET CURL::libcurl)
+        set(CURL_LIB CURL::libcurl)
+    else()
+        set(CURL_LIB curl)
+    endif()
+
+    if(APPLE)
+        # macOS：Qt 6 Widgets + 系统 libcurl + Homebrew OpenSSL，打包成 .app
+        set(PLATFORM_LIBS Qt6::Widgets OpenSSL::Crypto ${CURL_LIB})
+        set(SELFTEST_LIBS OpenSSL::Crypto ${CURL_LIB})
+
+        # .app 图标：构建期由 PNG 生成 icns（sips + iconutil，只在 macOS 上有）
+        set(ROCKBOX_ICNS "${CMAKE_BINARY_DIR}/RockBox.icns")
+        add_custom_command(
+            OUTPUT "${ROCKBOX_ICNS}"
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_icns.sh"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/res/rockbox-1024.png" "${ROCKBOX_ICNS}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/rockbox-1024.png"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_icns.sh"
+            COMMENT "生成 macOS 应用图标 RockBox.icns"
+            VERBATIM)
+        list(APPEND PLATFORM_SOURCES "${ROCKBOX_ICNS}")
+        set_source_files_properties("${ROCKBOX_ICNS}" PROPERTIES
+            MACOSX_PACKAGE_LOCATION "Resources")
+    else()
+        # Linux：Qt 6 Widgets + libcurl + POSIX 线程
+        set(PLATFORM_LIBS Qt6::Widgets OpenSSL::Crypto ${CURL_LIB} pthread dl)
+        set(SELFTEST_LIBS OpenSSL::Crypto ${CURL_LIB} pthread dl)
+    endif()
 endif()
 
 add_executable(RockBox ${BUSINESS_SOURCES} ${PLATFORM_SOURCES})
@@ -103,7 +133,22 @@ if(MSVC)
         LINK_FLAGS "/SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup")
 endif()
 
-if(NOT WIN32)
+if(APPLE)
+    target_compile_options(RockBox PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
+
+    # macOS：打成 RockBox.app（Info.plist + icns + 版本号），由 tools/package_macos.sh 再封 dmg
+    set_target_properties(RockBox PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_BUNDLE_NAME "RockBox Launcher"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.zevrinstar.rockbox"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${ROCKBOX_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${ROCKBOX_VERSION}"
+        MACOSX_BUNDLE_ICON_FILE "RockBox.icns"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/res/Info.plist.in")
+
+    install(TARGETS RockBox BUNDLE DESTINATION . RUNTIME DESTINATION bin)
+elseif(NOT WIN32)
     target_compile_options(RockBox PRIVATE
         -Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2)
 

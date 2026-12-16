@@ -168,9 +168,8 @@ static bool RuleMatches(const json::Value& rule) {
     const json::Value* os = rule.Get("os");
     if (os) {
         std::wstring name = os->GetW("name");
-        if (!name.empty() && name != L"windows") return false;
-        std::wstring arch = os->GetW("arch");
-        if (!arch.empty() && arch != L"x86_64" && arch != L"amd64") return false;
+        if (!name.empty() && name != CurrentOs()) return false;
+        if (!ArchMatch(os->GetW("arch"))) return false;
     }
     const json::Value* feats = rule.Get("features");
     if (feats && feats->IsObject()) {

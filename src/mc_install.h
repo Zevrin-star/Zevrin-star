@@ -104,4 +104,11 @@ std::wstring GetMirrorBase();
 
 std::wstring MirrorUrl(const std::wstring& url);
 
+// 当前平台在 Mojang 版本清单里的名字（windows / linux / osx）与架构名（x86_64 / aarch64 ...）
+const std::wstring& CurrentOs();
+const std::wstring& CurrentArch();
+
+// 版本清单 rules 里的 arch 是否匹配本机（amd64 与 x86_64 等价，arm64 与 aarch64 等价）
+bool ArchMatch(const std::wstring& ruleArch);
+
 } // namespace rb

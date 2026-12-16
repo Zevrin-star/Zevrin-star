@@ -12,6 +12,11 @@
 #include <sys/wait.h>
 #include <limits.h>
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <cstdint>
+#endif
+
 #include <openssl/rand.h>
 #include <openssl/md5.h>
 #include <openssl/sha.h>
@@ -89,26 +94,43 @@ static fs::path ToP(const std::wstring& w) { return fs::path(WideToUtf8(w)); }
 static std::wstring FromP(const fs::path& p) { return Utf8ToWide(p.string()); }
 
 std::wstring ExeDir() {
+#if defined(__APPLE__)
+    // macOS 没有 /proc/self/exe，用 dyld 拿主程序路径；返回值可能含 ..，再 realpath 归一化
+    char raw[PATH_MAX];
+    uint32_t size = sizeof(raw);
+    if (_NSGetExecutablePath(raw, &size) != 0) return L".";
+    char resolved[PATH_MAX];
+    const char* final = realpath(raw, resolved) ? resolved : raw;
+    fs::path p(final);
+    return FromP(p.parent_path());
+#else
     char buf[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n <= 0) return L".";
     buf[n] = '\0';
     fs::path p(buf);
     return FromP(p.parent_path());
+#endif
 }
 
 std::wstring DataDir() {
     const char* override = std::getenv("ROCKBOX_DATA_DIR");
     if (override && *override) return FromP(fs::path(override));
     const char* xdg = std::getenv("XDG_DATA_HOME");
+    const char* home = std::getenv("HOME");
+#if defined(__APPLE__)
+    // macOS 习惯：~/Library/Application Support/RockBox（设了 XDG_DATA_HOME 时仍旧尊重它）
+    if (xdg && *xdg) return FromP(fs::path(xdg) / "RockBox");
+    if (home && *home)
+        return FromP(fs::path(home) / "Library" / "Application Support" / "RockBox");
+    return L".";
+#else
     fs::path base;
     if (xdg && *xdg) base = fs::path(xdg);
-    else {
-        const char* home = std::getenv("HOME");
-        if (home && *home) base = fs::path(home) / ".local" / "share";
-        else base = fs::path(".");
-    }
+    else if (home && *home) base = fs::path(home) / ".local" / "share";
+    else base = fs::path(".");
     return FromP(base / "RockBox");
+#endif
 }
 
 bool EnsureDir(const std::wstring& path) {

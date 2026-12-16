@@ -273,19 +273,22 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& destDir,
 // ============================================================
 // 规则 / 解析
 // ============================================================
-static const std::wstring& CurrentOs() {
+const std::wstring& CurrentOs() {
 #ifdef _WIN32
     static const std::wstring os = L"windows";
+#elif defined(__APPLE__)
+    // Mojang 版本清单里 macOS 的 os.name 是 "osx"（不是 "macos"）
+    static const std::wstring os = L"osx";
 #else
     static const std::wstring os = L"linux";
 #endif
     return os;
 }
 
-static const std::wstring& CurrentArch() {
+const std::wstring& CurrentArch() {
 #if defined(__x86_64__) || defined(_M_X64)
     static const std::wstring a = L"x86_64";
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64__)
     static const std::wstring a = L"aarch64";
 #else
     static const std::wstring a = L"x86";
@@ -293,20 +296,31 @@ static const std::wstring& CurrentArch() {
     return a;
 }
 
-// 当前平台对应的原生库 classifier：Windows 用 natives-windows，Linux 用 natives-linux
+// 当前平台对应的原生库 classifier：
+//   Windows → natives-windows，Linux → natives-linux，
+//   macOS → natives-macos（Apple Silicon 上官方包里还有 natives-macos-arm64）
 static const std::wstring& NativeClassifier() {
-    static const std::wstring cls = CurrentOs() == L"windows" ? L"natives-windows"
-                                                              : L"natives-linux";
+    static const std::wstring cls = [] {
+        const std::wstring& os = CurrentOs();
+        if (os == L"windows") return std::wstring(L"natives-windows");
+        if (os == L"osx")
+            return CurrentArch() == L"aarch64" ? std::wstring(L"natives-macos-arm64")
+                                               : std::wstring(L"natives-macos");
+        return std::wstring(L"natives-linux");
+    }();
     return cls;
 }
 
-static bool ArchMatch(const std::wstring& ruleArch) {
+bool ArchMatch(const std::wstring& ruleArch) {
     if (ruleArch.empty()) return true;
     const std::wstring& cur = CurrentArch();
     if (ruleArch == cur) return true;
     // 兼容 64 位别名：amd64 <-> x86_64
     if ((ruleArch == L"amd64" || ruleArch == L"x86_64") &&
         (cur == L"amd64" || cur == L"x86_64")) return true;
+    // 兼容 ARM 别名：arm64 <-> aarch64（Mojang 对 Apple Silicon 写的是 arm64）
+    if ((ruleArch == L"arm64" || ruleArch == L"aarch64") &&
+        (cur == L"arm64" || cur == L"aarch64")) return true;
     return false;
 }
 
